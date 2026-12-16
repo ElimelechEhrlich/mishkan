@@ -21,6 +21,8 @@ export type AssistantTurn = {
   /** Buttons to what the assistant did in this answer. */
   readonly links: readonly AnswerLink[];
   readonly media: TurnMedia | null;
+  /** When the server kept it; null for a turn shown before the server has it. */
+  readonly at: string | null;
 };
 
 /** What is kept of a photo or recording once uploaded, to send with the message. */
@@ -73,17 +75,21 @@ function isRole(value: unknown): value is AssistantTurn['role'] {
   return value === 'user' || value === 'assistant';
 }
 
-/** The parent's own conversation with the assistant: its last 200 turns, oldest first. */
-export async function listConversation(): Promise<AssistantTurn[]> {
-  const { data, error } = await supabase
-    .from('assistant_messages')
-    .select('id, role, text, media_path, media_kind, media_seconds')
-    .order('created_at', { ascending: false })
-    .limit(200);
-  if (error !== null) {
-    throw new Error(error.message);
-  }
-  const paths = data.flatMap((row) => (row.media_path === null ? [] : [row.media_path]));
+type TurnRow = {
+  readonly id: string;
+  readonly role: string;
+  readonly text: string;
+  readonly media_path: string | null;
+  readonly media_kind: string | null;
+  readonly media_seconds: number | null;
+  readonly created_at: string;
+};
+
+const turnColumns = 'id, role, text, media_path, media_kind, media_seconds, created_at';
+
+/** Turns as the app shows them, oldest first as given, with their photos and recordings signed. */
+async function toTurns(rows: readonly TurnRow[]): Promise<AssistantTurn[]> {
+  const paths = rows.flatMap((row) => (row.media_path === null ? [] : [row.media_path]));
   const urls = new Map<string, string>();
   if (paths.length > 0) {
     const signed = await supabase.storage
@@ -99,7 +105,7 @@ export async function listConversation(): Promise<AssistantTurn[]> {
       }
     }
   }
-  return data.toReversed().flatMap((row) => {
+  return rows.flatMap((row) => {
     if (!isRole(row.role)) {
       return [];
     }
@@ -113,13 +119,87 @@ export async function listConversation(): Promise<AssistantTurn[]> {
         : null;
     return [
       row.role === 'assistant'
-        ? { id: row.id, role: row.role, ...splitAnswer(row.text), media }
-        : { id: row.id, role: row.role, text: row.text, links: [], media },
+        ? { id: row.id, role: row.role, ...splitAnswer(row.text), media, at: row.created_at }
+        : { id: row.id, role: row.role, text: row.text, links: [], media, at: row.created_at },
     ];
   });
 }
 
+/** The parent's own conversation with the assistant: its last 200 turns, oldest first. */
+export async function listConversation(): Promise<AssistantTurn[]> {
+  const { data, error } = await supabase
+    .from('assistant_messages')
+    .select(turnColumns)
+    .order('created_at', { ascending: false })
+    .limit(200);
+  if (error !== null) {
+    throw new Error(error.message);
+  }
+  return toTurns(data.toReversed());
+}
+
+/** One turn, by the id the app gave it; null while the server has not written it. */
+export async function getTurn(id: string): Promise<AssistantTurn | null> {
+  const { data, error } = await supabase
+    .from('assistant_messages')
+    .select(turnColumns)
+    .eq('id', id)
+    .maybeSingle();
+  if (error !== null) {
+    throw new Error(error.message);
+  }
+  return data === null ? null : ((await toTurns([data]))[0] ?? null);
+}
+
+/** The latest turn's id and side, to see cheaply whether an answer came. */
+export async function newestTurn(): Promise<{
+  readonly id: string;
+  readonly role: AssistantTurn['role'];
+} | null> {
+  const { data, error } = await supabase
+    .from('assistant_messages')
+    .select('id, role')
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error !== null) {
+    throw new Error(error.message);
+  }
+  return data !== null && isRole(data.role) ? { id: data.id, role: data.role } : null;
+}
+
+/** Takes back a message that never got an answer, to send it again. */
+export async function forgetTurn(id: string): Promise<void> {
+  const { error } = await supabase.from('assistant_messages').delete().eq('id', id);
+  if (error !== null) {
+    throw new Error(error.message);
+  }
+}
+
 export class AssistantNotEnabled extends Error {}
+
+/** The ids a message and its answer are kept under, given by the app. */
+export type TurnIds = { readonly turnId: string; readonly replyId: string };
+
+export function newTurnIds(): TurnIds {
+  return { turnId: crypto.randomUUID(), replyId: crypto.randomUUID() };
+}
+
+/**
+ * What sending a message came to: received, to be answered in the background (the answer
+ * is written to the conversation under the reply id), or answered at once (a reply that is
+ * not kept, such as the day's limit, or a server from before).
+ */
+export type Asked =
+  | { readonly accepted: true }
+  | {
+      readonly accepted: false;
+      readonly reply: string;
+      readonly links: readonly AnswerLink[];
+      readonly changed: boolean;
+      /** What the assistant heard in a voice message, in short. */
+      readonly heard: string | null;
+    };
 
 /** What the function said went wrong, when its answer says (`{ error }`). */
 async function refusalOf(response: unknown): Promise<string | null> {
@@ -150,13 +230,9 @@ export async function askAssistant(
   media: SentMedia | null = null,
   /** The recording kept is a call, for the assistant to hear from where it is kept. */
   call = false,
-): Promise<{
-  readonly reply: string;
-  readonly links: readonly AnswerLink[];
-  readonly changed: boolean;
-  /** What the assistant heard in a voice message, in short. */
-  readonly heard: string | null;
-}> {
+  /** The ids the server keeps the message and its answer under, answering in the background. */
+  ids: TurnIds | null = null,
+): Promise<Asked> {
   const answer: { readonly data: unknown; readonly error: unknown } =
     await supabase.functions.invoke('assistant', {
       body: {
@@ -165,6 +241,7 @@ export async function askAssistant(
         ...(audio === null ? {} : { audio }),
         ...(media === null ? {} : { media_path: media.path, media_seconds: media.seconds }),
         ...(call ? { call: true } : {}),
+        ...(ids === null ? {} : { background: true, turn_id: ids.turnId, reply_id: ids.replyId }),
       },
     });
   const { data, error } = answer;
@@ -182,6 +259,9 @@ export async function askAssistant(
   if (typeof data !== 'object' || data === null) {
     throw new Error('no answer');
   }
+  if (Reflect.get(data, 'accepted') === true) {
+    return { accepted: true };
+  }
   const reply: unknown = Reflect.get(data, 'reply');
   const changed: unknown = Reflect.get(data, 'changed');
   const heard: unknown = Reflect.get(data, 'heard');
@@ -190,6 +270,7 @@ export async function askAssistant(
   }
   const parsed = splitAnswer(reply);
   return {
+    accepted: false,
     reply: parsed.text,
     links: parsed.links,
     changed: changed === true,
@@ -219,14 +300,15 @@ export function attachmentOf(file: File | null): Attachment | null {
 export async function askWith(
   message: string,
   attachment: Attachment | null,
-): ReturnType<typeof askAssistant> {
+  ids: TurnIds,
+): Promise<Asked> {
   if (attachment === null) {
-    return askAssistant(message);
+    return askAssistant(message, null, null, null, false, ids);
   }
   if (attachment.kind === 'photo') {
     const image = await shrinkForReading(attachment.file);
     const media = await uploadMedia(blobFromBase64(image, 'image/jpeg'));
-    return askAssistant(message, image, null, media);
+    return askAssistant(message, image, null, media, false, ids);
   }
   if (attachment.kind === 'call') {
     // Too long to send in the message: kept first, and heard from there.
@@ -240,13 +322,14 @@ export async function askWith(
       null,
       media,
       true,
+      ids,
     );
   }
   const [audio, media] = await Promise.all([
     voiceForReading(attachment.recording),
     uploadMedia(attachment.recording, Math.round(attachment.seconds * 10) / 10),
   ]);
-  return askAssistant(message, null, audio, media);
+  return askAssistant(message, null, audio, media, false, ids);
 }
 
 /** Starts the conversation over, with every photo and recording kept in it. */

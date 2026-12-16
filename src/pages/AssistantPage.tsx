@@ -24,6 +24,7 @@ export function AssistantPage(): ReactElement {
         <AssistantChat
           turns={assistant.turns}
           sending={assistant.sending}
+          working={assistant.working}
           onSend={assistant.send}
           onVoice={assistant.sendVoice}
           onRetry={assistant.retry}

@@ -8,25 +8,36 @@ self.addEventListener('push', (event) => {
   } catch {
     data = { title: event.data ? event.data.text() : '' };
   }
+  // An answer of the assistant is announced only to a parent who left the app: a device
+  // showing it already shows the answer.
+  const showing = data.skipIfVisible
+    ? self.clients
+        .matchAll({ type: 'window', includeUncontrolled: true })
+        .then((windows) => windows.some((client) => client.visibilityState === 'visible'))
+    : Promise.resolve(false);
   event.waitUntil(
-    self.registration.showNotification(data.title || 'משכן', {
-      body: data.body || '',
-      icon: '/icons/icon-192.png',
-      badge: '/icons/icon-192.png',
-      dir: 'rtl',
-      lang: 'he',
-      data: { url: data.url || '/', itemId: data.itemId || null },
-      ...(data.itemId
-        ? {
-            actions: [
-              { action: 'open', title: 'פתח' },
-              { action: 'snooze', title: 'הזכר שוב' },
-            ],
-          }
-        : {}),
-      // A newer notice of the same kind (such as the evening nudge) replaces the older one.
-      ...(data.tag ? { tag: data.tag, renotify: true } : {}),
-    }),
+    showing.then((visible) =>
+      visible
+        ? undefined
+        : self.registration.showNotification(data.title || 'משכן', {
+            body: data.body || '',
+            icon: '/icons/icon-192.png',
+            badge: '/icons/icon-192.png',
+            dir: 'rtl',
+            lang: 'he',
+            data: { url: data.url || '/', itemId: data.itemId || null },
+            ...(data.itemId
+              ? {
+                  actions: [
+                    { action: 'open', title: 'פתח' },
+                    { action: 'snooze', title: 'הזכר שוב' },
+                  ],
+                }
+              : {}),
+            // A newer notice of the same kind (such as the evening nudge) replaces the older one.
+            ...(data.tag ? { tag: data.tag, renotify: true } : {}),
+          }),
+    ),
   );
 });
 

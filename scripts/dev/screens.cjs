@@ -13,6 +13,10 @@ function filter(rows, params) {
       else ok = raw.replace(/[()]/g, '').split(',').includes(String(x));
       return not ? !ok : ok; });
   }
+  // A single descending order (such as the conversation's newest turns first) is kept, as the
+  // database would; other orders are left as the fixtures give them.
+  const order = /^(\w+)\.desc/.exec(params.get('order') ?? '');
+  if (order) rows = [...rows].sort((a, b) => String(b[order[1]] ?? '').localeCompare(String(a[order[1]] ?? '')));
   return rows;
 }
 (async () => {

@@ -15,6 +15,8 @@ import { VoiceStrip } from './VoiceStrip';
 type AssistantChatProps = {
   readonly turns: readonly AssistantTurn[];
   readonly sending: boolean;
+  /** The answer is worked out on the server, so the parent may leave meanwhile. */
+  readonly working: boolean;
   /** Sends a message, with a photo or a recorded call attached. */
   readonly onSend: (message: string, file?: File | null) => void;
   /** Sends a voice message. */
@@ -31,6 +33,7 @@ type AssistantChatProps = {
 export function AssistantChat({
   turns,
   sending,
+  working,
   onSend,
   onVoice,
   onRetry,
@@ -153,19 +156,25 @@ export function AssistantChat({
             </li>
           )}
           {sending && (
-            <li
-              role="status"
-              aria-label={labels.assistant.thinking}
-              className="flex items-center gap-1.5 self-start rounded-2xl rounded-es-md bg-surface px-4 py-3.5 shadow-card"
-            >
-              {/* Three dots rising one after another, as a chat shows the other side writing. */}
-              {[0, 160, 320].map((delay) => (
-                <span
-                  key={delay}
-                  style={{ animationDelay: `${String(delay)}ms` }}
-                  className="size-2 animate-typing rounded-full bg-primary/60"
-                />
-              ))}
+            <li role="status" className="flex flex-col items-start gap-1.5 self-start">
+              <span
+                aria-label={labels.assistant.thinking}
+                className="flex items-center gap-1.5 rounded-2xl rounded-es-md bg-surface px-4 py-3.5 shadow-card"
+              >
+                {/* Three dots rising one after another, as a chat shows the other side writing. */}
+                {[0, 160, 320].map((delay) => (
+                  <span
+                    key={delay}
+                    style={{ animationDelay: `${String(delay)}ms` }}
+                    className="size-2 animate-typing rounded-full bg-primary/60"
+                  />
+                ))}
+              </span>
+              {working && (
+                <span className="animate-fade-in px-1 text-xs text-muted">
+                  {labels.assistant.working}
+                </span>
+              )}
             </li>
           )}
         </ul>

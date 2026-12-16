@@ -67,7 +67,7 @@ export function ChatBar({ onNewItem }: ChatBarProps): ReactElement {
             <p className="min-w-0 flex-1 text-[13px] font-medium text-muted">
               {quick.answer?.question ?? (quick.sending ? labels.assistant.thinking : '')}
             </p>
-            {!quick.sending && (
+            {(!quick.sending || quick.working) && (
               <button
                 type="button"
                 aria-label={labels.actions.close}
@@ -84,6 +84,9 @@ export function ChatBar({ onNewItem }: ChatBarProps): ReactElement {
               <span className="size-2 animate-pulse rounded-full bg-primary/60 [animation-delay:150ms]" />
               <span className="size-2 animate-pulse rounded-full bg-primary/60 [animation-delay:300ms]" />
             </span>
+          )}
+          {quick.working && (
+            <p className="animate-fade-in text-xs text-muted">{labels.assistant.workingQuick}</p>
           )}
           {quick.error !== null && <p className="text-[14px] text-alert">{quick.error}</p>}
           {quick.answer !== null && (

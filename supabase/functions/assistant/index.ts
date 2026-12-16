@@ -23,6 +23,18 @@ const defaultFallbackModel = 'gemini-3.5-flash-lite';
 const historyTurns = 20;
 /** Tool rounds in one answer, at most. */
 const maxRounds = 6;
+/**
+ * One question to the model may take this long before it counts as stuck: then the turn
+ * starts over on the fallback model (if nothing was added yet), instead of waiting on.
+ */
+const modelWaitMs = 30000;
+/**
+ * A whole answer must be ready by then, well inside the function's time limit, so an answer
+ * (even one that says it did not finish) is always written to the conversation.
+ */
+const answerBudgetMs = 110000;
+/** How hard the model thinks before it answers: low keeps a chat answer quick. */
+const thinkingLevel = 'low';
 /** Rows a list returns at most, so a long list does not fill the request. */
 const maxRows = 60;
 const timeZone = 'Asia/Jerusalem';
@@ -221,7 +233,7 @@ const tools = [
   {
     name: 'pay_debt',
     description:
-      "Records a payment of a debt (find its id with list_items, kind debt): an amount paid, or, for a debt with a monthly plan, what the month now due still needs (month true), or letting that month go without paying (skip true, lowers nothing). An amount paid toward the month now due counts for it (toward_month true). Only payments lower what is left.",
+      'Records a payment of a debt (find its id with list_items, kind debt): an amount paid, or, for a debt with a monthly plan, what the month now due still needs (month true), or letting that month go without paying (skip true, lowers nothing). An amount paid toward the month now due counts for it (toward_month true). Only payments lower what is left.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -242,7 +254,7 @@ const tools = [
   {
     name: 'add_to_shopping',
     description:
-      "Adds things to buy to the household's shared shopping list, one title per thing. Write how much and which kind with it as said (\"חלב 3\", \"מרכך כביסה מקסימה\"): the quantity is kept apart, and a name meaning one on the fixed list (another spelling, or its brand or kind) is added under the listed name with the rest as its details. Then tell the parent how each was added, as the result says.",
+      'Adds things to buy to the household\'s shared shopping list, one title per thing. Write how much and which kind with it as said ("חלב 3", "מרכך כביסה מקסימה"): the quantity is kept apart, and a name meaning one on the fixed list (another spelling, or its brand or kind) is added under the listed name with the rest as its details. Then tell the parent how each was added, as the result says.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -575,7 +587,8 @@ async function addItem(db: SupabaseClient, house: Household, input: Row): Promis
     return 'error: a title is needed';
   }
   const trip = text(input.shopping_trip);
-  const domainId = trip === null ? text(input.domain_id) : (text(input.domain_id) ?? house.homeShopping);
+  const domainId =
+    trip === null ? text(input.domain_id) : (text(input.domain_id) ?? house.homeShopping);
   if (trip !== null && !['food', 'clothing', 'urgent', 'planned'].includes(trip)) {
     return 'error: going out shopping is for food, clothing, urgent or planned';
   }
@@ -736,15 +749,13 @@ async function addDebt(db: SupabaseClient, input: Row): Promise<string> {
     return `error: ${error.message}`;
   }
   const item = data as Row;
-  const { error: detailsError } = await db
-    .from('debt_details')
-    .insert({
-      item_id: item.id,
-      amount,
-      counterparty,
-      direction,
-      important: input.important === true,
-    });
+  const { error: detailsError } = await db.from('debt_details').insert({
+    item_id: item.id,
+    amount,
+    counterparty,
+    direction,
+    important: input.important === true,
+  });
   if (detailsError !== null) {
     await db.from('items').delete().eq('id', item.id);
     return `error: ${detailsError.message}`;
@@ -766,16 +777,12 @@ async function addToShopping(db: SupabaseClient, house: Household, input: Row): 
     titles.map(async (title) => {
       const { data } = await db.rpc('split_quantity', { p_line: title });
       const parts = (Array.isArray(data) ? data[0] : data) as
-        | { name?: unknown; quantity?: unknown }
-        | null
-        | undefined;
+        { name?: unknown; quantity?: unknown } | null | undefined;
       // A name of the fixed list at its start: the rest is its details, as the app does.
       const name = text(parts?.name) ?? title;
       const { data: known } = await db.rpc('split_known_staple', { p_name: name });
       const found = (Array.isArray(known) ? known[0] : known) as
-        | { name?: unknown; details?: unknown }
-        | null
-        | undefined;
+        { name?: unknown; details?: unknown } | null | undefined;
       const listed = text(found?.name) ?? name;
       return {
         said: name,
@@ -1255,7 +1262,8 @@ async function runTool(
       return { result: await listItems(db, house, input), changed: false, touched: untouched };
     case 'add_item':
     case 'add_debt': {
-      const result = name === 'add_item' ? await addItem(db, house, input) : await addDebt(db, input);
+      const result =
+        name === 'add_item' ? await addItem(db, house, input) : await addDebt(db, input);
       const ok = result.startsWith('added');
       return { result, changed: ok, touched: ok ? touchedItem(addedId(result)) : untouched };
     }
@@ -1391,6 +1399,21 @@ class QuotaUsedUp extends Error {
   }
 }
 
+/** The model did not answer in time, or stayed busy after asking again. */
+class ModelSlow extends Error {
+  constructor() {
+    super('the model is slow right now');
+  }
+}
+
+/** Whether a fetch was cut short by its time limit. */
+function timedOut(caught: unknown): boolean {
+  return (
+    caught instanceof DOMException &&
+    (caught.name === 'TimeoutError' || caught.name === 'AbortError')
+  );
+}
+
 /** How long a 429 says to wait, in seconds (its RetryInfo, such as "82428.2s"). */
 function retryDelayOf(answer: GeminiAnswer): number | null {
   for (const detail of answer.error?.details ?? []) {
@@ -1413,26 +1436,50 @@ async function askModel(
   modelName: string,
   house: Household,
   contents: GeminiContent[],
+  /** How long this question may take, at most. */
+  waitMs: number = modelWaitMs,
 ): Promise<GeminiAnswer> {
+  const until = Date.now() + waitMs;
+  // Asked with a low thinking level; a model that does not take the setting is asked without.
+  let thinking = true;
   for (let attempt = 0; ; attempt += 1) {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': Deno.env.get('GEMINI_API_KEY') ?? '',
+    const left = until - Date.now();
+    if (left < 1000) {
+      throw new ModelSlow();
+    }
+    let response: Response;
+    try {
+      response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': Deno.env.get('GEMINI_API_KEY') ?? '',
+          },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemPrompt(house) }] },
+            contents,
+            tools: [{ functionDeclarations: tools }],
+            ...(thinking ? { generationConfig: { thinkingConfig: { thinkingLevel } } } : {}),
+          }),
+          signal: AbortSignal.timeout(left),
         },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt(house) }] },
-          contents,
-          tools: [{ functionDeclarations: tools }],
-        }),
-      },
-    );
+      );
+    } catch (caught) {
+      if (timedOut(caught)) {
+        throw new ModelSlow();
+      }
+      throw caught;
+    }
     const answer = (await response.json().catch(() => ({}))) as GeminiAnswer;
     if (response.ok) {
       return answer;
+    }
+    if (response.status === 400 && thinking && /thinking/i.test(answer.error?.message ?? '')) {
+      thinking = false;
+      attempt -= 1;
+      continue;
     }
     const retryable = attempt < busyWaits.length;
     if (response.status === 429) {
@@ -1444,8 +1491,12 @@ async function askModel(
       continue;
     }
     const wait = busyWaits[attempt];
-    if (!busyStatuses.includes(response.status) || wait === undefined) {
+    if (!busyStatuses.includes(response.status)) {
       throw new Error(answer.error?.message ?? `model error ${String(response.status)}`);
+    }
+    // Busy, and asked again a couple of times already: the fallback model may answer.
+    if (wait === undefined) {
+      throw new ModelSlow();
     }
     await new Promise((resolve) => setTimeout(resolve, wait));
   }
@@ -1539,22 +1590,34 @@ async function askPlain(prompt: string, live?: Live): Promise<GeminiAnswer> {
       live?.onStep({ step: 'fallback' });
     }
     for (let attempt = 0; ; attempt += 1) {
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:${
-          live === undefined ? 'generateContent' : 'streamGenerateContent?alt=sse'
-        }`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': Deno.env.get('GEMINI_API_KEY') ?? '',
+      let response: Response;
+      try {
+        response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:${
+            live === undefined ? 'generateContent' : 'streamGenerateContent?alt=sse'
+          }`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': Deno.env.get('GEMINI_API_KEY') ?? '',
+            },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: prompt }] }],
+              generationConfig: { responseMimeType: 'application/json' },
+            }),
+            // A check that streams may take long and says so as it goes; a short question
+            // (such as matching a name to the shopping list) must not hold a chat answer up.
+            ...(live === undefined ? { signal: AbortSignal.timeout(modelWaitMs) } : {}),
           },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            generationConfig: { responseMimeType: 'application/json' },
-          }),
-        },
-      );
+        );
+      } catch (caught) {
+        if (!timedOut(caught)) {
+          throw caught;
+        }
+        last = new Error('המודל איטי כרגע. אפשר לנסות שוב בעוד דקה.');
+        break;
+      }
       if (response.ok && live !== undefined) {
         const written = await readStream(response, live.onText);
         return { candidates: [{ content: { role: 'model', parts: [{ text: written }] } }] };
@@ -1649,7 +1712,8 @@ ${names.map((name) => `- ${name}`).join('\n')}`;
   // The names of each generic product, in the list's order.
   const byGeneric = new Map<string, { names: string[]; why: string }>();
   for (const entry of Array.isArray(parsed.items) ? parsed.items : []) {
-    const name: unknown = typeof entry === 'object' && entry !== null ? Reflect.get(entry, 'name') : null;
+    const name: unknown =
+      typeof entry === 'object' && entry !== null ? Reflect.get(entry, 'name') : null;
     const generic: unknown =
       typeof entry === 'object' && entry !== null ? Reflect.get(entry, 'generic') : null;
     if (typeof name !== 'string' || !known.has(name) || typeof generic !== 'string') {
@@ -1703,6 +1767,210 @@ function heardLine(reply: string): { readonly heard: string | null; readonly res
   return { heard: line === '' ? null : line, rest: end === -1 ? '' : reply.slice(end + 1).trim() };
 }
 
+/** An answer worked out: what to write, whether items changed, and what was heard. */
+type Thought = {
+  readonly reply: string;
+  readonly changed: boolean;
+  readonly heard: string | null;
+  /**
+   * False for an answer that only says the quota is used up: an app waiting for the answer
+   * shows it without keeping it, so the model never reads it as its own words.
+   */
+  readonly keep?: boolean;
+};
+
+/**
+ * Works out the answer to the parent's message: the model reads, looks things up and adds,
+ * for a few rounds. A slow or used-up model is left for the fallback one while nothing was
+ * added yet; once something was added, a failure is told rather than thrown, so the message
+ * is not sent again and added twice. It always ends by `deadline`.
+ */
+async function think(turn: {
+  readonly db: SupabaseClient;
+  readonly house: Household;
+  readonly contents: GeminiContent[];
+  readonly audio: string | null;
+  readonly callAudio: string | null;
+  readonly deadline: number;
+}): Promise<Thought> {
+  const { db, house, contents, audio, callAudio, deadline } = turn;
+  const fallback = Deno.env.get('GEMINI_FALLBACK_MODEL') ?? defaultFallbackModel;
+  const models = [
+    Deno.env.get('GEMINI_MODEL') ?? defaultModel,
+    ...(fallback === 'none' ? [] : [fallback]),
+  ];
+  let modelIndex = 0;
+  // Where this turn starts, to start it over on the other model.
+  const turnStart = contents.length;
+  let firstQuota: QuotaUsedUp | null = null;
+  let changed = false;
+  const touchedIds: string[] = [];
+  let touchedShopping = false;
+  let reply = '';
+  // What was heard in a voice message, from the line the model opens its answer with.
+  let heard: string | null = null;
+  for (let round = 0; round < maxRounds; round += 1) {
+    const left = deadline - Date.now();
+    let answer: GeminiAnswer;
+    try {
+      if (left < 3000) {
+        throw new ModelSlow();
+      }
+      answer = await askModel(
+        models[modelIndex] ?? defaultModel,
+        house,
+        contents,
+        Math.min(modelWaitMs, left),
+      );
+    } catch (caught) {
+      if (!changed) {
+        // Quota used up or too slow: the turn starts over on the next model, since nothing
+        // was added yet (what was read is read again; the other model's turns are not mixed in).
+        const moveOn = caught instanceof QuotaUsedUp || caught instanceof ModelSlow;
+        if (moveOn && modelIndex + 1 < models.length && deadline - Date.now() > 8000) {
+          if (caught instanceof QuotaUsedUp) {
+            firstQuota ??= caught;
+          }
+          modelIndex += 1;
+          contents.length = turnStart;
+          touchedIds.length = 0;
+          touchedShopping = false;
+          round = -1;
+          continue;
+        }
+        if (
+          caught instanceof QuotaUsedUp ||
+          (firstQuota !== null && !(caught instanceof ModelSlow))
+        ) {
+          if (!(caught instanceof QuotaUsedUp)) {
+            // The other model failed for another reason, such as a name it does not know.
+            console.error(caught);
+          }
+          const quota = caught instanceof QuotaUsedUp ? caught : firstQuota;
+          return {
+            reply: quotaReply(quota?.seconds ?? null),
+            changed: false,
+            heard: null,
+            keep: false,
+          };
+        }
+        if (caught instanceof ModelSlow) {
+          return {
+            reply: 'המודל איטי מאוד כרגע ולא הספקתי לענות. אפשר לשלוח שוב בעוד דקה.',
+            changed: false,
+            heard: null,
+          };
+        }
+        throw caught;
+      }
+      console.error(caught);
+      reply = 'עשיתי חלק מזה, אבל לא הצלחתי לסיים. כדאי לבדוק באפליקציה מה נוסף.';
+      break;
+    }
+    const content = answer.candidates?.[0]?.content;
+    if (content === undefined) {
+      reply = 'אני לא יכול לעזור בזה.';
+      break;
+    }
+    const parts = content.parts ?? [];
+    reply = parts
+      .map((part) => (typeof part.text === 'string' && part.thought !== true ? part.text : ''))
+      .join('')
+      .trim();
+    if (audio !== null || callAudio !== null) {
+      const said = heardLine(reply);
+      heard ??= said.heard;
+      reply = said.rest;
+    }
+    const calls = parts.filter((part) => part.functionCall !== undefined);
+    if (calls.length === 0) {
+      break;
+    }
+    // The model's turn goes back exactly as it came, with its thought signatures.
+    contents.push({ role: 'model', parts });
+    const results: GeminiPart[] = [];
+    for (const part of calls) {
+      const call = part.functionCall ?? { name: '' };
+      const outcome = await runTool(db, house, call.name, call.args ?? {});
+      changed = changed || outcome.changed;
+      touchedIds.push(...outcome.touched.itemIds);
+      touchedShopping = touchedShopping || outcome.touched.shopping;
+      results.push({
+        functionResponse: {
+          ...(call.id === undefined ? {} : { id: call.id }),
+          name: call.name,
+          response: { result: outcome.result },
+        },
+      });
+    }
+    contents.push({ role: 'user', parts: results });
+  }
+  if (reply === '') {
+    reply = changed
+      ? 'עשיתי את זה. כדאי להציץ באפליקציה.'
+      : 'לא הצלחתי להשלים את זה. אפשר לנסח שוב?';
+  }
+  // Buttons to what was just done, to check it or add to it in the app.
+  const links = await linkLines(db, touchedIds, touchedShopping);
+  if (links !== '') {
+    reply = `${reply}\n\n${links}`;
+  }
+  return { reply, changed, heard };
+}
+
+/**
+ * Tells the parent's devices that the answer is ready. A device showing the app leaves the
+ * notification out (the service worker checks), so it reaches only a parent who stepped away.
+ */
+async function announceAnswer(db: SupabaseClient, reply: string): Promise<void> {
+  const keys = ['VAPID_SUBJECT', 'VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY'].map((name) => {
+    const value = (Deno.env.get(name) ?? '')
+      .trim()
+      .replace(/^["'`]+|["'`]+$/g, '')
+      .trim();
+    return name === 'VAPID_SUBJECT' ? value : value.replace(/=+$/, '');
+  });
+  const [subject, publicKey, privateKey] = keys;
+  if (
+    subject === undefined ||
+    publicKey === undefined ||
+    privateKey === undefined ||
+    keys.includes('')
+  ) {
+    return;
+  }
+  // The parent's own devices only: the database's rules let them see no one else's.
+  const { data: devices, error } = await db
+    .from('push_subscriptions')
+    .select('endpoint, p256dh, auth');
+  if (error !== null || devices === null || devices.length === 0) {
+    return;
+  }
+  const { default: webpush } = await import('npm:web-push@3.6.7');
+  webpush.setVapidDetails(subject, publicKey, privateKey);
+  const text = withoutLinks(reply).replace(/\s+/g, ' ').trim();
+  const payload = JSON.stringify({
+    title: 'משכן ענה',
+    body: text.length > 140 ? `${text.slice(0, 139)}…` : text,
+    url: '/assistant',
+    tag: 'assistant-answer',
+    skipIfVisible: true,
+  });
+  await Promise.all(
+    (devices as { endpoint: string; p256dh: string; auth: string }[]).map((device) =>
+      webpush
+        .sendNotification(
+          { endpoint: device.endpoint, keys: { p256dh: device.p256dh, auth: device.auth } },
+          payload,
+          { TTL: 60 * 60 },
+        )
+        .catch((caught: unknown) => {
+          console.error('push failed', String(caught));
+        }),
+    ),
+  );
+}
+
 Deno.serve(async (request) => {
   if (request.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -1727,6 +1995,9 @@ Deno.serve(async (request) => {
       action?: unknown;
       stream?: unknown;
       call?: unknown;
+      background?: unknown;
+      turn_id?: unknown;
+      reply_id?: unknown;
     };
     // The smart check of the fixed shopping list: which names are one product.
     if (body.action === 'similar_staples') {
@@ -1804,11 +2075,11 @@ Deno.serve(async (request) => {
       callAudio !== null
         ? `${callPrompt}${added === null ? '' : `\n\nמה שההורה הוסיף בכתב, להשלמת הפרטים: ${added}`}`
         : (added ??
-      (audio !== null
-        ? voicePrompt
-        : image === null
-          ? null
-          : 'הוסף פריט מתאים מהתמונה, עם כל הפרטים.'));
+          (audio !== null
+            ? voicePrompt
+            : image === null
+              ? null
+              : 'הוסף פריט מתאים מהתמונה, עם כל הפרטים.'));
     if (message === null) {
       return json({ error: 'empty message' }, 400);
     }
@@ -1853,124 +2124,112 @@ Deno.serve(async (request) => {
       ],
     });
 
-    const fallback = Deno.env.get('GEMINI_FALLBACK_MODEL') ?? defaultFallbackModel;
-    const models = [
-      Deno.env.get('GEMINI_MODEL') ?? defaultModel,
-      ...(fallback === 'none' ? [] : [fallback]),
-    ];
-    let modelIndex = 0;
-    // Where this turn starts, to start it over on the other model.
-    const turnStart = contents.length;
-    let firstQuota: QuotaUsedUp | null = null;
-    let changed = false;
-    const touchedIds: string[] = [];
-    let touchedShopping = false;
-    let reply = '';
-    // What was heard in a voice message, from the line the model opens its answer with.
-    let heard: string | null = null;
-    for (let round = 0; round < maxRounds; round += 1) {
-      let answer: GeminiAnswer;
-      try {
-        answer = await askModel(models[modelIndex] ?? defaultModel, house, contents);
-      } catch (caught) {
-        // What was already added stays added: the answer says so, rather than an error that
-        // would have the parent send it again and add it twice.
-        if (!changed) {
-          // Quota used up: the turn starts over on the next model, since nothing was added
-          // yet (what was read is read again; the other model's turns are not mixed in).
-          if (caught instanceof QuotaUsedUp && modelIndex + 1 < models.length) {
-            firstQuota ??= caught;
-            modelIndex += 1;
-            contents.length = turnStart;
-            touchedIds.length = 0;
-            touchedShopping = false;
-            round = -1;
-            continue;
-          }
-          if (caught instanceof QuotaUsedUp || firstQuota !== null) {
-            if (!(caught instanceof QuotaUsedUp)) {
-              // The other model failed for another reason, such as a name it does not know.
-              console.error(caught);
-            }
-            // Not kept in the conversation, so the model never reads it as its own answer.
-            const quota = caught instanceof QuotaUsedUp ? caught : firstQuota;
-            return json({ reply: quotaReply(quota?.seconds ?? null), changed: false });
-          }
-          throw caught;
+    // The parent's line as kept in the conversation (what was heard is added once known).
+    const userLine = (heard: string | null): string =>
+      callAudio !== null
+        ? [`📞 ${heard ?? 'הקלטת שיחה'}`, added ?? ''].filter((line) => line !== '').join('\n')
+        : audio !== null
+          ? `🎤 ${heard ?? 'הודעה קולית'}`
+          : image === null
+            ? message
+            : `📷 ${message}`;
+    const userTurn = (heard: string | null): Row => ({
+      role: 'user',
+      ...(mediaPath === null
+        ? {}
+        : {
+            media_path: mediaPath,
+            media_kind: audio !== null || callAudio !== null ? 'audio' : 'image',
+            media_seconds: mediaSeconds,
+          }),
+      text: userLine(heard),
+    });
+    const thinkOver = (): Promise<Thought> =>
+      think({ db, house, contents, audio, callAudio, deadline: Date.now() + answerBudgetMs });
+
+    // The app asks to be answered at once and to find the answer in the conversation: the work
+    // goes on here even when the parent leaves the screen or the app, and the answer is written
+    // (and announced by a notification) when it is ready. The app names both turns, so a
+    // message sent again after a lost answer is not answered twice.
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+    if (
+      body.background === true &&
+      typeof body.turn_id === 'string' &&
+      uuid.test(body.turn_id) &&
+      typeof body.reply_id === 'string' &&
+      uuid.test(body.reply_id)
+    ) {
+      const turnId = body.turn_id;
+      const replyId = body.reply_id;
+      const startedAt = new Date().toISOString();
+      const kept = await db
+        .from('assistant_messages')
+        .insert({ id: turnId, created_at: startedAt, ...userTurn(null) });
+      if (kept.error !== null) {
+        // Already received (sent again after an answer that was lost on the way): it is
+        // being answered, or was.
+        if (kept.error.code === '23505') {
+          return json({ accepted: true, again: true }, 202);
         }
-        console.error(caught);
-        reply = 'עשיתי חלק מזה, אבל לא הצלחתי לסיים. כדאי לבדוק באפליקציה מה נוסף.';
-        break;
+        throw new Error(kept.error.message);
       }
-      const content = answer.candidates?.[0]?.content;
-      if (content === undefined) {
-        reply = 'אני לא יכול לעזור בזה.';
-        break;
-      }
-      const parts = content.parts ?? [];
-      reply = parts
-        .map((part) => (typeof part.text === 'string' && part.thought !== true ? part.text : ''))
-        .join('')
-        .trim();
-      if (audio !== null || callAudio !== null) {
-        const said = heardLine(reply);
-        heard ??= said.heard;
-        reply = said.rest;
-      }
-      const calls = parts.filter((part) => part.functionCall !== undefined);
-      if (calls.length === 0) {
-        break;
-      }
-      // The model's turn goes back exactly as it came, with its thought signatures.
-      contents.push({ role: 'model', parts });
-      const results: GeminiPart[] = [];
-      for (const part of calls) {
-        const call = part.functionCall ?? { name: '' };
-        const outcome = await runTool(db, house, call.name, call.args ?? {});
-        changed = changed || outcome.changed;
-        touchedIds.push(...outcome.touched.itemIds);
-        touchedShopping = touchedShopping || outcome.touched.shopping;
-        results.push({
-          functionResponse: {
-            ...(call.id === undefined ? {} : { id: call.id }),
-            name: call.name,
-            response: { result: outcome.result },
-          },
+      const work = (async (): Promise<void> => {
+        let thought: Thought;
+        try {
+          thought = await thinkOver();
+        } catch (caught) {
+          console.error(caught);
+          thought = {
+            reply: 'לא הצלחתי לענות עכשיו. אפשר לשלוח שוב.',
+            changed: false,
+            heard: null,
+          };
+        }
+        // What was heard in a voice message or a call goes into the parent's line. The line
+        // cannot be edited in place, so it is kept again under the same id and time.
+        if (thought.heard !== null && (audio !== null || callAudio !== null)) {
+          await db.from('assistant_messages').delete().eq('id', turnId);
+          const again = await db
+            .from('assistant_messages')
+            .insert({ id: turnId, created_at: startedAt, ...userTurn(thought.heard) });
+          if (again.error !== null) {
+            console.error(again.error);
+            await db
+              .from('assistant_messages')
+              .insert({ id: turnId, created_at: startedAt, ...userTurn(null) });
+          }
+        }
+        const answered = await db
+          .from('assistant_messages')
+          .insert({ id: replyId, role: 'assistant', text: thought.reply });
+        if (answered.error !== null) {
+          console.error(answered.error);
+          return;
+        }
+        await announceAnswer(db, thought.reply).catch((caught: unknown) => {
+          console.error('notification failed', caught);
         });
+      })();
+      const runtime = (
+        globalThis as { EdgeRuntime?: { waitUntil(promise: Promise<unknown>): void } }
+      ).EdgeRuntime;
+      if (runtime === undefined) {
+        await work;
+      } else {
+        runtime.waitUntil(work);
       }
-      contents.push({ role: 'user', parts: results });
-    }
-    if (reply === '') {
-      reply = 'לא הצלחתי להשלים את זה. אפשר לנסח שוב?';
-    }
-    // Buttons to what was just done, to check it or add to it in the app.
-    const links = await linkLines(db, touchedIds, touchedShopping);
-    if (links !== '') {
-      reply = `${reply}\n\n${links}`;
+      return json({ accepted: true }, 202);
     }
 
-    await db.from('assistant_messages').insert([
-      {
-        role: 'user',
-        ...(mediaPath === null
-          ? {}
-          : {
-              media_path: mediaPath,
-              media_kind: audio !== null || callAudio !== null ? 'audio' : 'image',
-              media_seconds: mediaSeconds,
-            }),
-        text:
-          callAudio !== null
-            ? [`📞 ${heard ?? 'הקלטת שיחה'}`, added ?? ''].filter((line) => line !== '').join('\n')
-            : audio !== null
-            ? `🎤 ${heard ?? 'הודעה קולית'}`
-            : image === null
-              ? message
-              : `📷 ${message}`,
-      },
-      { role: 'assistant', text: reply },
-    ]);
-    return json({ reply, changed, heard });
+    // An app from before asks and waits for the answer, as it always did.
+    const thought = await thinkOver();
+    if (!thought.keep) {
+      return json({ reply: thought.reply, changed: false });
+    }
+    await db
+      .from('assistant_messages')
+      .insert([userTurn(thought.heard), { role: 'assistant', text: thought.reply }]);
+    return json({ reply: thought.reply, changed: thought.changed, heard: thought.heard });
   } catch (caught) {
     console.error(caught);
     return json({ error: caught instanceof Error ? caught.message : String(caught) }, 500);

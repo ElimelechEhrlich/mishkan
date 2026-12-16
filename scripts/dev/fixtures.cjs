@@ -811,6 +811,11 @@ module.exports = {
           { id: 'am2', role: 'assistant', text: 'הוספתי: חתונה של דני ומיכל, יום שלישי 3.11 ב־19:30, אולמי הגן.', created_at: '2026-10-29T08:00:05Z', media_path: null, media_kind: null, media_seconds: null },
           { id: 'am3', role: 'user', text: '🎤 מה יש לי מחר אחרי הצהריים?', created_at: '2026-10-29T09:00:00Z', media_path: 'u1/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.webm', media_kind: 'audio', media_seconds: 4.3 },
           { id: 'am4', role: 'assistant', text: 'מחר אחרי הצהריים: חוג של אלי ב־16:00, ותור לרופא שיניים ב־17:30.', created_at: '2026-10-29T09:00:06Z', media_path: null, media_kind: null, media_seconds: null },
+          // MEDIACHAT=waiting: a message the server is still answering (sent a moment ago);
+          // MEDIACHAT=stale: one that never got an answer.
+          ...(process.env.MEDIACHAT === 'waiting' || process.env.MEDIACHAT === 'stale'
+            ? [{ id: 'am5', role: 'user', text: 'תוסיף חלב ולחם לקניות', created_at: process.env.MEDIACHAT === 'waiting' ? new Date().toISOString() : '2026-10-29T10:00:00Z', media_path: null, media_kind: null, media_seconds: null }]
+            : []),
         ]
       : [],
     calendar_items: items
