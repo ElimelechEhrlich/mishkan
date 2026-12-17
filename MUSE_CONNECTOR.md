@@ -6,7 +6,7 @@ move, delete and restore items, see the history and undo. Full access is built i
 each stage covers is in "Full access" below.
 
 - Migrations: `supabase/migrations/0059_muse.sql` (read), `0060_muse_full.sql` (full, stage 1),
-  `0061_muse_stage2.sql` (stage 2)
+  `0061_muse_stage2.sql` (stage 2), `0062_muse_stage3.sql` (stage 3)
 - Edge function: `supabase/functions/muse/index.ts`
 - Settings UI: Settings → "חיבור ל־Muse" (`/settings#muse`, `MuseCard`)
 
@@ -363,11 +363,13 @@ The history follows the item's visibility: an entry shows only rows of items the
 | Edit "this occurrence and the next" | — | exception: the model has one rule per series; only the occurrence due now can be moved, or the whole series changed |
 | Google Calendar: mark / unmark an item, sync state; personal calendar link | `set_google_calendar`, `get_item.google`; `set_calendar_feed` | stage 2 |
 | Google "send now" | — | exception: it needs the parent's own sign-in; the minute job sends every change within a minute |
-| Item data (named values), tracker entries, prerequisites | — | stage 3 |
-| Debts: new, edit, pay a month, skip a month, payments | `complete_item` pays a month | rest in stage 3 |
-| Shopping: add, quantity, details, category, department, bought, remove, fixed list, merges, trips | `create_item`/`update_item` for fields | rest in stage 3 |
-| Entities and domains: new, rename, profile, lists, order, delete | — | stage 3 |
-| Attachments and entity pictures | — | stage 3, or an exception with a plan |
+| Item data (named values, order), tracker entries, prerequisites | `add_item_data` … `move_item_data`, `add_tracker_entry` …, `add_condition`, `add_dependency`, `set_condition_met`, `delete_prerequisite` | stage 3 |
+| Debts: new, edit, plan, pay a month, skip a month, payments, close, reopen | `create_debt`, `update_debt`, `pay_debt_month`, `skip_debt_month`, `add_debt_payment`, `delete_debt_payment`, `close_debt`, `reopen_debt` | stage 3 |
+| Shopping: add, quantity, details, category, department, bought, remove, departments and their order, fixed list, merges, trips | `add_shopping_items`, `update_item`, `choose_department`, `complete_item`, `delete_item`, `add/rename/delete_department`, `order_departments`, `rename_staple`, `delete_staple`, `merge_staples`, `unmerge_staple`, `mark_staples_apart`, `create_shopping_run` | stage 3 |
+| Entities and domains: new, rename, profile, lists and values, order, delete | `create_entity`, `update_entity`, `create_domain`, `update_domain`, `create_list`, `delete_list`, `add_list_value`, `delete_list_value`, `delete_entity`, `delete_domain` (with `confirm`) | stage 3 |
+| ID number of an entity | — | exception: a government ID is never read or written through the API |
+| Occasions (birthdays, anniversaries) made from a profile | — | exception: `sync_occasion` takes the Hebrew dates the app works out; the dates are set with `update_entity`, the occasion items follow when the parent opens the profile in the app |
+| Attachments and entity pictures | — | exception, with a plan: files live in Storage, reached only with the parent's own sign-in. A safe way is a separate edge function that checks the Muse token, checks the item with `can_see_item`, and hands out short-lived signed URLs for upload and download (and deletes through Storage). Not built yet; list, add, download and delete would come with it |
 | Assignee ("אחראי") | — | exception: no such field in the model; who opened (`review_by`) is kept by the app, and reminder recipients come in stage 2 |
 | Tokens, account and sign-in, push, Google connection, the assistant's chat, removing members | — | exception: never through the API, in any scope |
 
@@ -448,6 +450,56 @@ the last `occurrences`, so Muse can see the series went on.
 `personal`, `synced`, `events`: `event_id`, `key`, `dismissed`, `updated_at`), and
 `in_calendar_feed`.
 
+## Full access (stage 3: debts, shopping, entities and domains, item details)
+
+Each action is what the app does, as the token's parent: the same rows, or the same database
+function (`pay_debt_month`, `skip_debt_month`, `create_shopping_run`, `merge_staples`,
+`unmerge_staple`, `order_shopping_departments`, `move_item_data`, `delete_entity`,
+`delete_domain`). Plain row changes go through one checked path: only the columns the app sets
+(`fields`; anything else → 400), and the row must be one the parent may see before and after
+(items and what hangs on them by the item's visibility, entities, domains and lists by their
+entity, shopping settings by household). The other parent's personal space answers 404.
+Answers of these actions carry `row` (the row as saved) and `table`.
+
+| Action | Params |
+| --- | --- |
+| `create_debt` | `counterparty`, `amount`, `direction`, `domain_id` / `entity_id`, `force` (same open debt → 409 `duplicate_item`) |
+| `update_debt` | `item_id`, `fields`: `amount`, `counterparty`, `direction`, `important`, `monthly_amount`, `monthly_day`, `plan_starts`, `repay_total` |
+| `pay_debt_month` / `skip_debt_month` | `item_id` (the app's "שולם החודש" / "דילוג על חודש") |
+| `add_debt_payment` / `delete_debt_payment` | `item_id`, `fields`: `amount`, `paid_on`, `for_month`, `skipped`, `note` / `id` |
+| `close_debt` / `reopen_debt` | `item_id` |
+| `add_shopping_items` | `domain_id` (a shopping domain), `category` (`food`, `clothing`, `urgent`, `planned`), `items`: 1–50 of `{title, quantity, details}` |
+| Edit quantity, details, category of a shopping item | `update_item` (`quantity`, `details`, `shopping_category`) |
+| Bought / back to the list / remove | `complete_item` / `reopen_item` / `delete_item` |
+| `choose_department` | `title`, `department_id` (null: back to the app's guess) |
+| `add_department` / `rename_department` / `delete_department` | `fields.name` / `id`, `fields.name` / `id` |
+| `order_departments` | `ids` in the new order |
+| `rename_staple` / `delete_staple` | `id`, `fields.title` / `id` (the fixed list) |
+| `merge_staples` / `unmerge_staple` / `mark_staples_apart` | `keep_id`, `drop_id` / `merge_id` / `pair_key` |
+| `create_shopping_run` | `category`, `private` |
+| `create_entity` / `update_entity` | `fields`: `kind`, `name`, `notes`, `birth_date`, `born_after_sunset`, `wedding_date`, `wedding_after_sunset`, `avatar_emoji`, `position`, `sort_order` / `id`, the same fields but `kind` |
+| `delete_entity` / `delete_domain` | `id`, `confirm` (see below) |
+| `create_domain` / `update_domain` | `entity_id`, `fields`: `name`, `icon`, `role`, `sort_order` / `id`, `fields`: `name`, `icon`, `sort_order` |
+| `create_list` / `delete_list` / `add_list_value` / `delete_list_value` | profile lists: `entity_id`, `fields.title` / `id` / `list_id`, `fields.value` / `id` |
+| `add_item_data` / `update_item_data` / `delete_item_data` / `move_item_data` | named values on an item: `item_id`, `fields`: `label`, `value` / `id`, `fields` / `id` / `id`, `step` (-1 or 1) |
+| `add_tracker_entry` / `update_tracker_entry` / `delete_tracker_entry` | `item_id`, `fields`: `on_date`, `value`, `note` / `id`, `fields` / `id` |
+| `add_condition` / `add_dependency` / `set_condition_met` / `delete_prerequisite` | `item_id`, `fields.description` / `item_id`, `fields.depends_on_item_id` (an item the parent sees) / `id`, `fields.is_met` / `id` |
+
+**Deleting an entity or a domain** needs `confirm: true`. Without it the answer is 400
+`confirm_required` with `would`: what would be deleted (domains, lists) and how many items would
+move to "להשלמה" (the app's rule: items of a deleted domain lose their domain and wait to be
+completed). With it, the answer has `did`. Both can be undone with `undo_action`: the entity, its
+domains, lists and the items' places come back exactly (defaults the app makes for a new entity
+take back their original ids).
+
+New reads: `list_departments`, `list_staples` (with `merges`), `get_entity` (profile, domains and
+lists; never the ID number or the picture's path, only `has_photo`). `get_item` now also returns
+`data`, `tracker_entries` (last 60), `prerequisites` and `payments`.
+
+ID numbers are never read or written through Muse. The history now also keeps entities,
+domains, lists and their values, departments, chosen departments, the fixed list, its merges and
+"not the same" pairs, so these actions show in `list_history` and can be undone.
+
 ## Tests
 
 - `src/lib/museTokens.test.ts`: token states, names, order, shape, day in the household zone.
@@ -470,6 +522,15 @@ the last `occurrences`, so Muse can see the series went on.
   gets one on the day at 09:00, a timed one at its hour, an undated one → 409 `needs_reminder`, a
   personal one → 409, unmark keeps reminders, an appointment in by default, out, undo; calendar
   link on and off, per parent. Stage 1 tests give the same output with 0061 applied.
+- `scripts/dev/muse-stage3.sql` (stage 3): debts (create, same name → 409, plan, payment, pay a month
+  and undo it, skip, delete a payment, close and reopen, into the other parent's personal domain →
+  404, unknown field → 400); shopping (add with quantity and details, edit, department shows in the
+  list, bought, fixed list rename, merge and unmerge, a new department, order, a trip); entities and
+  domains (a child entity, no ID number → 400, rename, the other parent's personal entity → 404 to
+  edit, to add a domain and to delete, a domain, a list and a value, item data and its order, a
+  condition, a dependency on a hidden item → 404, condition met, a tracker entry, the history shows
+  entities, delete a domain without and with confirm, items moved to complete, undo, delete an
+  entity, undo it whole). Stage 1 and 2 tests and the read tests give the same output after 0062.
 - `scripts/dev/muse-privacy.sql` (read): with Supabase's default grants
   (`anon`/`authenticated` may run every new function unless revoked): two parents in one
   household and a third household; personal items, shopping and domain-less items of each
