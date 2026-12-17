@@ -5,7 +5,8 @@ Mishkan. With a **full** token (0060) it can also act as that parent: create, ed
 move, delete and restore items, see the history and undo. Full access is built in stages; what
 each stage covers is in "Full access" below.
 
-- Migrations: `supabase/migrations/0059_muse.sql` (read), `0060_muse_full.sql` (full, stage 1)
+- Migrations: `supabase/migrations/0059_muse.sql` (read), `0060_muse_full.sql` (full, stage 1),
+  `0061_muse_stage2.sql` (stage 2)
 - Edge function: `supabase/functions/muse/index.ts`
 - Settings UI: Settings → "חיבור ל־Muse" (`/settings#muse`, `MuseCard`)
 
@@ -346,7 +347,7 @@ The history follows the item's visibility: an entry shows only rows of items the
 | --- | --- | --- |
 | New task / goal / issue / note / value / tracker / question | `create_item` | stage 1 |
 | New appointment (one) | `create_item` kind `appointment` | stage 1 |
-| Appointment series | — | stage 2 (with repeats) |
+| Appointment series | `create_appointment_series` | stage 2 |
 | Edit title, notes, details, date, hour, urgency, time mode, place, with whom | `update_item` | stage 1 |
 | Move between entity / domain / goal, "בראשי עם כולם" | `move_item` | stage 1 |
 | בוצע / back to open | `complete_item` / `reopen_item` | stage 1 |
@@ -354,10 +355,14 @@ The history follows the item's visibility: an entry shows only rows of items the
 | שכפול | `duplicate_item` | stage 1 |
 | Convert to another kind | `convert_item` | stage 1 |
 | Undo after בוצע | `undo_action` | stage 1 |
-| Steps: add, order | `create_item` with `parent_id` / — | stage 1 / order in stage 2 |
-| Reminders: add, edit, delete, snooze, recipients | — | stage 2 |
-| Repeats: set, stop, resume; occurrence done, skip, move, undo | — | stage 2 |
-| Google Calendar: mark / unmark an item, sync state | — | stage 2 (existing rules only) |
+| Steps: add | `create_item` with `parent_id` | stage 1 |
+| Steps: order | — | exception: the model has no order field for steps (the app lists them by date) |
+| Reminders: add, edit, delete, recipients; snooze and cancel | `add_reminder`, `update_reminder`, `delete_reminder`, `snooze_reminder`, `cancel_snooze` | stage 2 |
+| Repeats: set, stop, resume; occurrence done, skip, move, take back | `set_repeat`, `stop_repeat`, `resume_repeat`, `complete_occurrence`, `skip_occurrence`, `move_occurrence`, `unmark_occurrence`, `unmove_occurrence` | stage 2 |
+| Repeat on a Hebrew date | — | exception: the civil dates are worked out by the app's Hebrew calendar; Muse can read it (`repeat.hebrew`) |
+| Edit "this occurrence and the next" | — | exception: the model has one rule per series; only the occurrence due now can be moved, or the whole series changed |
+| Google Calendar: mark / unmark an item, sync state; personal calendar link | `set_google_calendar`, `get_item.google`; `set_calendar_feed` | stage 2 |
+| Google "send now" | — | exception: it needs the parent's own sign-in; the minute job sends every change within a minute |
 | Item data (named values), tracker entries, prerequisites | — | stage 3 |
 | Debts: new, edit, pay a month, skip a month, payments | `complete_item` pays a month | rest in stage 3 |
 | Shopping: add, quantity, details, category, department, bought, remove, fixed list, merges, trips | `create_item`/`update_item` for fields | rest in stage 3 |
@@ -400,6 +405,49 @@ curl -s -X POST "https://klvcksqvhchbuuvjphyu.supabase.co/functions/v1/muse" \
 Settings → "חיבור ל־Muse" → name, validity, and under "הרשאה" choose "גישה מלאה" (the default
 is "קריאה בלבד"). A warning explains what it allows. The list shows each token's scope.
 
+## Full access (stage 2: reminders, repeats, Google Calendar)
+
+Everything here runs through what the app already does, with no rule added: `item_reminders`
+rows, `reminder_snoozes`, `save_repeat` / `stop_repeat` / `resume_repeat`, `mark_occurrence` /
+`move_occurrence` / `unmark_occurrence`, `google_choices`, `calendar_items`,
+`create_repeating_appointment`. **Google Calendar sync is not changed in any way**: Muse only
+flips the same switches as the app, the database queues what changed as it does for the app, and
+the minute job sends it (create, move, delete of events all follow the existing rules).
+
+### Actions
+
+| Action | Params | Does |
+| --- | --- | --- |
+| `add_reminder` | `item_id`, `reminder` (`rule`: `at`, `before`, `day`, `repeat`; `at`, `minutes_before`, `days_before`, `at_time`, `every`, `unit`, `until`, `member_ids`) | Adds a reminder. Fields left out take the app's defaults for a new reminder (`newDraft`): the rule is the first the app offers (before the hour when the item has one, on the day when it has only a day, otherwise at a time); "before" is at the hour, "day" is on the day at 09:00, "at" is on the item's day at its hour (or 09:00), or the next whole hour without a day. `member_ids` are the recipients (ids from `list_members`, this household only); `null` = the household's default. |
+| `update_reminder` | `id`, `reminder` (any of the fields above) | Edits it; `null` clears a field. |
+| `delete_reminder` | `id` | Deletes it. |
+| `snooze_reminder` | `item_id`, `choice` (`minutes10`, `minutes30`, `hour1`, `hours3`, `tomorrow` = tomorrow 09:00) or `until` (within 30 days) | The app's "הזכר שוב": rings again for this parent alone. **The item's own date does not change.** |
+| `cancel_snooze` | `item_id` | Cancels this parent's snooze. |
+| `set_repeat` | `item_id`, `unit` (`day`, `week`, `month`, `year`), `every`, `starts_on`, `times` (`["08:00"]`), `weekdays` (0–6, weekly), `from_kind` (`schedule`, `completion`), `end_kind` (`never`, `count`, `until`), `end_count`, `end_until`, `tracker_closes` | Sets or changes the whole series, as the app. |
+| `stop_repeat` / `resume_repeat` | `item_id` (resume: `end_kind`, `end_count`, `end_until`) | Stops or resumes the series. |
+| `complete_occurrence` | `item_id`, `on_date` | Marks the occurrence done. |
+| `skip_occurrence` | `item_id`, `on_date` | Skips it: not done, the rest of the series unchanged. |
+| `move_occurrence` | `item_id`, `on_date`, `to_date`, `to_time` | Moves this occurrence only; its reminders and its Google event move with it (they follow the item's slot). |
+| `unmark_occurrence` | `item_id`, `on_date` | Takes back a done or skipped occurrence. |
+| `unmove_occurrence` | `item_id` | Takes back the last move (through the history, only if nothing changed since). |
+| `set_google_calendar` | `item_id`, `on` | The item page's Google switch, exactly: an appointment is in unless taken out; another item goes in when marked and needs a reminder for that: when it has none, one at its hour is added, or on the day at 09:00 when it has only a day; without either, 409 `needs_reminder` (add one first, as the app opens the reminders). Unmarking keeps the reminders. 409 `google_not_connected`, 409 `personal_not_synced` (nothing in a personal space goes to Google). |
+| `set_calendar_feed` | `item_id`, `on` | The parent's own calendar link (CalendarRow). |
+| `create_appointment_series` | `fields` (`title`, `starts_at`, `domain_id` …), `unit`, `every`, `count` (2–500) | A repeating appointment, as the app makes one. |
+
+**Occurrences are named by their day in the series** (`on_date` = `current_occurrence.original_date`,
+the day before any move). The model acts on the occurrence due now, as the app does; another day
+answers 409 `not_current_occurrence` with `current_occurrence`. Every answer returns
+`current_occurrence` (`on_date`, `at_time`, `original_date`, `original_time`, `moved`), `repeat` and
+the last `occurrences`, so Muse can see the series went on.
+
+### `get_item` now also returns
+
+`reminders` (`id`, `rule`, `at`, `minutes_before`, `days_before`, `at_time`, `every`, `unit`,
+`until`, `member_ids`, `next_at`, `last_sent_at`), `snoozed_until` (this parent's), `repeat`,
+`current_occurrence`, `occurrences` (last 20), `google` (`connected`, `choice`, `in_calendar`,
+`personal`, `synced`, `events`: `event_id`, `key`, `dismissed`, `updated_at`), and
+`in_calendar_feed`.
+
 ## Tests
 
 - `src/lib/museTokens.test.ts`: token states, names, order, shape, day in the household zone.
@@ -413,6 +461,15 @@ is "קריאה בלבד"). A warning explains what it allows. The list shows eac
   reminder; deleted items listed; a batch with two failures out of three; an app edit is
   `source: app` and can be undone; the other parent's history hides this parent's personal
   items; 30 writes a minute → 429, reads still answer.
+- `scripts/dev/muse-stage2.sql` (stage 2): the app's default reminder for a dated, a timed and an
+  undated item; recipients, another household's member → 400; the other parent cannot edit or
+  delete a reminder on this parent's personal item (404); snooze leaves the date, is per parent,
+  can be undone and cancelled; a daily series: wrong day → 409 `not_current_occurrence`, done →
+  next day, take back, skip, take back, move (the moved one keeps its day in the series), unmove,
+  stop, resume; an appointment series; Google: not connected → 409, a dated item with no reminder
+  gets one on the day at 09:00, a timed one at its hour, an undated one → 409 `needs_reminder`, a
+  personal one → 409, unmark keeps reminders, an appointment in by default, out, undo; calendar
+  link on and off, per parent. Stage 1 tests give the same output with 0061 applied.
 - `scripts/dev/muse-privacy.sql` (read): with Supabase's default grants
   (`anon`/`authenticated` may run every new function unless revoked): two parents in one
   household and a third household; personal items, shopping and domain-less items of each

@@ -114,9 +114,11 @@ language sql stable security definer set search_path = '' as $$
                        and case when i.kind = 'appointment' then c.included is distinct from false
                                 else c.included is true end,
         'personal', public.item_is_personal(i.id),
-        'synced', exists (select 1 from public.google_events e where e.item_id = i.id and e.sent),
+        'synced', exists (select 1 from public.google_events e
+                          where e.item_id = i.id and e.event_id is not null and not coalesce(e.dismissed, false)),
         'events', coalesce((select jsonb_agg(jsonb_build_object('event_id', e.event_id, 'key', e.key,
-                                                                'sent', e.sent, 'updated_at', e.updated_at)
+                                                                'dismissed', e.dismissed,
+                                                                'updated_at', e.updated_at)
                                              order by e.key)
                             from public.google_events e where e.item_id = i.id), '[]'::jsonb))
       from public.items i left join public.google_choices c on c.item_id = i.id
