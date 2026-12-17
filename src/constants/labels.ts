@@ -1750,6 +1750,8 @@ export const labels = {
         'אפשר לבטל את המפתח בכל רגע, והוא מפסיק לעבוד מיד.',
       ],
       stepsTitle: 'איך מחברים',
+      download: 'אין לכם עדיין Muse? הורדה מ־Google Play',
+      downloadUrl: 'https://play.google.com/store/apps/details?id=com.facebook.aura',
       steps: [
         'צרו למטה מפתח עם "גישה מלאה" (מומלץ ל־90 יום).',
         'העתיקו את הודעת ההקמה והדביקו אותה ל־Muse שלכם.',

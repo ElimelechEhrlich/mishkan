@@ -59,6 +59,15 @@ export function MuseSetupGuide({
       </div>
       <div className="flex flex-col gap-1.5">
         <p className="text-[13px] font-bold text-ink">{guide.stepsTitle}</p>
+        <a
+          href={guide.downloadUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="flex items-center gap-1.5 text-xs font-medium text-primary underline-offset-2 hover:underline"
+        >
+          <Icon name="download" className="size-3.5 shrink-0" />
+          {guide.download}
+        </a>
         <ol className="flex flex-col gap-1.5">
           {guide.steps.map((line, at) => (
             <li key={line} className="flex gap-2 text-xs leading-5 text-ink">
