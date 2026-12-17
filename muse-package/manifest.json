@@ -14,7 +14,7 @@
     {
       "path": "SETUP_MESSAGE.md",
       "kind": "doc",
-      "sha256": "c16a1052be40bcdd865152639bfa13827712fe09a69ddab5a3b8fde454d2422c"
+      "sha256": "acfc98e9b9c680637402c5d0070d43cd08407e4b1be2f4a2c726f380f3f6471a"
     },
     {
       "path": "connector/CONNECTOR.md",
@@ -37,9 +37,14 @@
       "sha256": "07ee0390980fc3ecb6c137e597d6f48a14bb8dc2f409a3a4c65184725f32c36d"
     },
     {
+      "path": "signing-key.pem",
+      "kind": "doc",
+      "sha256": "8f84f0fb436c220b211f0f38e0cf98b1bcb4b3e17ef7a51a8fb3760f71663ed2"
+    },
+    {
       "path": "skill/SKILL.md",
       "kind": "doc",
-      "sha256": "9e98a864aca6fdb70787659fa427c0c4603c6ce7ef110a32780f80edbe0aace3"
+      "sha256": "a3f0038f4a66d6d8336ffb6c9b1a0859b4fdeef5c099ab76b3aeb7a85ccee192"
     },
     {
       "path": "skill/skill.yaml",

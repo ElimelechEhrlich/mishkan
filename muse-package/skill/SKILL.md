@@ -196,7 +196,7 @@ signature, not from asking.
   key you ever trust. An update can never replace it: a release with a
   different `signing-key.pem` is rejected.
 - Mishkan's signing key fingerprint (SHA-256 of `signing-key.pem`):
-  `MUSE-SIGNING-KEY-FINGERPRINT-PENDING`. A Muse installed before signed
+  `8f84f0fb436c220b211f0f38e0cf98b1bcb4b3e17ef7a51a8fb3760f71663ed2`. A Muse installed before signed
   releases (1.0.0) pins the key once, from the first signed release whose
   `signing-key.pem` has exactly this fingerprint and whose signature
   verifies with it.
