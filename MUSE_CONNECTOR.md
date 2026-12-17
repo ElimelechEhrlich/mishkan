@@ -6,8 +6,9 @@ move, delete and restore items, see the history and undo. Full access is built i
 each stage covers is in "Full access" below.
 
 - Migrations: `supabase/migrations/0059_muse.sql` (read), `0060_muse_full.sql` (full, stage 1),
-  `0061_muse_stage2.sql` (stage 2), `0062_muse_stage3.sql` (stage 3)
-- Edge function: `supabase/functions/muse/index.ts`
+  `0061_muse_stage2.sql` (stage 2), `0062_muse_stage3.sql` (stage 3), `0063_muse_files.sql`
+  (stage 4: attachments and entity pictures)
+- Edge functions: `supabase/functions/muse/index.ts`; for files, `supabase/functions/muse-files/index.ts`
 - Settings UI: Settings → "חיבור ל־Muse" (`/settings#muse`, `MuseCard`)
 
 ## Architecture
@@ -369,7 +370,7 @@ The history follows the item's visibility: an entry shows only rows of items the
 | Entities and domains: new, rename, profile, lists and values, order, delete | `create_entity`, `update_entity`, `create_domain`, `update_domain`, `create_list`, `delete_list`, `add_list_value`, `delete_list_value`, `delete_entity`, `delete_domain` (with `confirm`) | stage 3 |
 | ID number of an entity | — | exception: a government ID is never read or written through the API |
 | Occasions (birthdays, anniversaries) made from a profile | — | exception: `sync_occasion` takes the Hebrew dates the app works out; the dates are set with `update_entity`, the occasion items follow when the parent opens the profile in the app |
-| Attachments and entity pictures | — | exception, with a plan: files live in Storage, reached only with the parent's own sign-in. A safe way is a separate edge function that checks the Muse token, checks the item with `can_see_item`, and hands out short-lived signed URLs for upload and download (and deletes through Storage). Not built yet; list, add, download and delete would come with it |
+| Attachments and entity pictures | `get_item` (`attachments`), `get_attachment_url`, `create_attachment_upload` + `complete_attachment_upload`, `delete_attachment`; `get_entity` (`has_photo`), `get_entity_picture_url`, `create_picture_upload` + `complete_picture_upload`, `delete_entity_picture` | stage 4, through the separate `muse-files` function (below) |
 | Assignee ("אחראי") | — | exception: no such field in the model; who opened (`review_by`) is kept by the app, and reminder recipients come in stage 2 |
 | Tokens, account and sign-in, push, Google connection, the assistant's chat, removing members | — | exception: never through the API, in any scope |
 
@@ -500,6 +501,96 @@ ID numbers are never read or written through Muse. The history now also keeps en
 domains, lists and their values, departments, chosen departments, the fixed list, its merges and
 "not the same" pairs, so these actions show in `list_history` and can be undone.
 
+## Full access (stage 4: attachments and entity pictures)
+
+Files live in Storage, which opens only with a parent's sign-in or the service role key. A
+separate edge function, `muse-files` (`POST /functions/v1/muse-files`, "Verify JWT" off), takes
+the same Muse token and the same body (`action`, `params`, `client_request_id`). It first asks the
+database (`muse_files_call`, which only the service role may run): the token (hash only, revoked
+or expired → 401, scope, 60 calls a minute, counted also for URL requests), the write rules of
+stages 1–3 (`client_request_id` required and replayed, 30 writes a minute, 409 on a conflict,
+history with `source: muse`), and what the parent may see (`can_see_item` / `can_see_entity`: the
+other parent's personal space and another household answer 404, exactly like an unknown id).
+Only after a yes does the function touch Storage with the service role key, which stays on the
+server and never appears in an answer, a log or the history. The database makes every storage
+path (`{household}/{item}/{uuid}{ext}` and `{household}/{entity}/{uuid}.jpg`, as the app does);
+paths never appear in an answer, `get_item`, `list_history` or `muse_requests` (a signed URL
+carries the path, as every Storage URL does).
+
+### The app's rules, kept
+
+| Rule | The app | Muse |
+| --- | --- | --- |
+| Attachment type | any (the file picker has no filter) | any `type/subtype`; the stored file must have the declared type |
+| Attachment size | the project's upload limit (50 MB) | declared size 1 byte – 50 MB (more → 413 `file_too_large`); the stored file must have exactly the declared size |
+| Number of attachments | no limit | no limit |
+| File name | kept as given | kept as given, but only its last part (no folders), no control characters, ≤ 200 characters |
+| Stored file name | `{uuid}` + the name's extension, lower case | the same |
+| Picture | shrunk in the browser to a 320×320 JPEG | must be a JPEG: `content_type` `image/jpeg` and the file's first bytes are checked (`FF D8 FF`); not shrunk on the server, so Muse should send what the app would (a small square JPEG) |
+| Setting a picture | replaces the emoji and an older picture | the same (`avatar_emoji` cleared); the older file is kept 30 days for undo |
+| Removing a picture | `avatar_path` and the emoji cleared | the same; the file is kept 30 days for undo |
+| Deleting an attachment | row and file removed at once | row removed, the file kept 30 days, so `undo_action` brings it back |
+| Deleting an item or an entity | as today | unchanged |
+
+### Actions of `muse-files`
+
+| Action | Scope | Params | Answer `data` |
+| --- | --- | --- | --- |
+| `get_attachment_url` | read | `id` | the attachment (below) + `url`, `expires_in_seconds` (300), `expires_at` |
+| `get_entity_picture_url` | read | `entity_id` | `entity_id`, `content_type`, `size`, `url`, `expires_in_seconds`, `expires_at` |
+| `create_attachment_upload` | full | `item_id`, `file_name`, `content_type`, `size` | `upload_id`, `complete_within_minutes` (30), `upload` |
+| `complete_attachment_upload` | full | `upload_id` | `attachment`, `item` |
+| `create_picture_upload` | full | `entity_id`, `content_type` (`image/jpeg`), `size`, `file_name` (optional) | as above |
+| `complete_picture_upload` | full | `upload_id` | `entity_id`, `has_photo` |
+| `delete_attachment` | full | `id` | `deleted`, `restore_until`, `item` |
+| `delete_entity_picture` | full | `entity_id` | `entity_id`, `has_photo` (false), `restore_until` |
+
+An attachment, in `get_item.attachments` and these answers: `id`, `item_id`, `file_name`,
+`content_type`, `size`, `uploaded_at`, `uploaded_by` (the member, from the history or the file's
+owner). A download URL works for 5 minutes and names the file for the browser; when it has
+expired, Storage refuses it and a new one needs a new request (with the same checks).
+
+### Uploading, in two steps
+
+1. `create_attachment_upload` (or `create_picture_upload`) with the file's name, type and size.
+   The answer has `upload_id` and `upload`: `{ method: "PUT", url, headers: { "Content-Type" },
+   expires_in_seconds: 7200 }`. Storage fixes the upload URL's life at 2 hours; the upload itself
+   must be completed within 30 minutes.
+2. `PUT` the file's bytes, as they are, to `upload.url` with those headers. The URL writes one
+   path only, once (no overwrite).
+3. `complete_attachment_upload` (or `complete_picture_upload`) with `upload_id`. The database
+   checks that the file is there (else 409 `upload_missing`), that its size and type are the
+   declared ones (else 400 `rejected`), and that 30 minutes have not passed (else 409
+   `upload_expired`), then adds the attachment row as the app does (or sets the picture). The
+   same `client_request_id` again returns the first answer (`replayed: true`) with no second row;
+   another request id for a completed upload → 409.
+
+An upload never completed is not shown anywhere; after 3 hours (past the upload URL's life) its
+file is removed. Files let go (deleted, replaced, or an upload undone) are removed 30 days later.
+A cron job (`muse-files-purge`, hourly at :17) calls `muse-files` with `{"action": "purge"}`,
+which needs no token and does only what `muse_files_purge` lists.
+
+### Undo
+
+- Undo of `complete_attachment_upload`: the attachment row goes; the file is let go (removed after
+  30 days, so a redo still works).
+- Undo of `delete_attachment`: the row comes back with the same file. If the file is gone (the
+  30 days passed, or it was deleted in the app, which removes files at once) → 403
+  `not_undoable`, "a deleted attachment's file is gone".
+- Undo of `complete_picture_upload`: the earlier picture (or emoji) comes back, since its file was
+  kept; if that file is gone → 403 `not_undoable`.
+- Undo of `delete_entity_picture`: the picture comes back.
+
+The history (`list_history`, undo conflicts) shows `storage_path` and `avatar_path` only as
+`changed`, never their value, and never an entity's ID number.
+
+### Errors
+
+As in stages 1–3: 400 `invalid_params` / `rejected` / `unknown_action`, 401 `invalid_token` /
+`token_expired`, 403 `insufficient_scope`, 404 `not_found`, 409 `conflict` / `upload_missing` /
+`upload_expired`, 413 `file_too_large` (and `request_too_large` for a body over 64 KB), 429
+`rate_limited` with `Retry-After`.
+
 ## Tests
 
 - `src/lib/museTokens.test.ts`: token states, names, order, shape, day in the household zone.
@@ -531,6 +622,21 @@ domains, lists and their values, departments, chosen departments, the fixed list
   condition, a dependency on a hidden item → 404, condition met, a tracker entry, the history shows
   entities, delete a domain without and with confirm, items moved to complete, undo, delete an
   entity, undo it whole). Stage 1 and 2 tests and the read tests give the same output after 0062.
+- `scripts/dev/muse-stage4.sql` (stage 4, `muse_files_call` with a simulated Storage): only
+  `muse_call` open to `anon`, neither door helper to `authenticated`; file actions refused on the
+  main door; missing, wrong, revoked and expired tokens → 401; read key → 403 on upload, delete
+  and picture; upload path is the app's, never in an answer; another token cannot see the
+  upload; complete before upload → 409, wrong size or type → 400, then 200; repeat with the same
+  request id → replayed, no second row; a new id → 409; history `source: muse` and no path in
+  `get_item` or `list_history`; read key downloads; the other parent's personal item and entity
+  and another household → 404 on every action; too large → 413; missing size, empty name, bad
+  type, unknown field, no request id, PNG picture → 400; a file name with folders keeps its last
+  part; after 30 minutes → 409; delete keeps the file, undo brings the row back and purge keeps
+  it, undo after the file is gone → 403; undo of an upload lets the file go, purge lists it after
+  30 days with an upload never completed; a picture: set (emoji cleared), `get_entity.has_photo`,
+  URL, replace (old kept), undo (old back), delete, delete again → 409, undo; 30 writes and 60
+  calls a minute → 429. Stage 1, 2 and 3 tests give the same output after 0063; the read tests
+  differ only by `get_item.attachments`.
 - `scripts/dev/muse-privacy.sql` (read): with Supabase's default grants
   (`anon`/`authenticated` may run every new function unless revoked): two parents in one
   household and a third household; personal items, shopping and domain-less items of each
