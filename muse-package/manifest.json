@@ -1,6 +1,6 @@
 {
   "name": "mishkan-claude-package",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "released_at": "2026-12-17",
   "min_api_version": "stage4",
   "source": "https://github.com/ElimelechEhrlich/mishkan/tree/main/muse-package",
@@ -9,12 +9,12 @@
     {
       "path": "README.md",
       "kind": "doc",
-      "sha256": "5634a71ee50d2043d51b70b5df6e09aa0ace7bb1c56af22addadd3017118855e"
+      "sha256": "99d13484ebc1c2c6ead80c0ce476b0c842aa69d507c51c4fb940ab576d3ca328"
     },
     {
       "path": "SETUP_MESSAGE.md",
       "kind": "doc",
-      "sha256": "0d578b596a68b0e0e2b57fc6fcfe613417de07b0e0bb773ebd76c755682074c4"
+      "sha256": "c16a1052be40bcdd865152639bfa13827712fe09a69ddab5a3b8fde454d2422c"
     },
     {
       "path": "connector/CONNECTOR.md",
@@ -27,6 +27,11 @@
       "sha256": "f92cc3286c869cb736f02710f6f8acc5a0ab93371533f83e2a63ac75852de84c"
     },
     {
+      "path": "connector/bin/verify_package.py",
+      "kind": "code",
+      "sha256": "66e2d73cea26fa89cf6beb360a8ff2eba9272acb21b9944b7d1311dc829e963a"
+    },
+    {
       "path": "connector/connector.yaml",
       "kind": "doc",
       "sha256": "07ee0390980fc3ecb6c137e597d6f48a14bb8dc2f409a3a4c65184725f32c36d"
@@ -34,7 +39,7 @@
     {
       "path": "skill/SKILL.md",
       "kind": "doc",
-      "sha256": "7bc2c25a9542531b90bffbcc361424ec71ddecc43a9b76cbed811ffa9105f1c1"
+      "sha256": "9e98a864aca6fdb70787659fa427c0c4603c6ce7ef110a32780f80edbe0aace3"
     },
     {
       "path": "skill/skill.yaml",
@@ -43,6 +48,7 @@
     }
   ],
   "changelog": [
+    "1.1.0: Muse כשכבת הביצוע של משכן: מסגור חדש בסקיל ובהודעת ההקמה, ועדכונים אוטומטיים חתומים דיגיטלית (טקסט וקוד) בלי אישור מהמשפחה.",
     "גרסה ראשונה: חיבור Muse למשכן, ניהול בית בשפה פשוטה, לולאת ביצוע ועדכון אוטומטי."
   ]
 }

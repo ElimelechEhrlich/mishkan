@@ -21,3 +21,4 @@ jobs:
           VITE_SUPABASE_URL: https://example.supabase.co
           VITE_SUPABASE_ANON_KEY: placeholder
       - run: node scripts/muse-package-manifest.mjs --check
+      - run: node scripts/muse-package-sign.mjs --self-test
