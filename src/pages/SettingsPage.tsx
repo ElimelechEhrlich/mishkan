@@ -10,6 +10,7 @@ import { CalendarCard } from '../components/settings/CalendarCard';
 import { GoogleCard } from '../components/settings/GoogleCard';
 import { useGoogleConnected } from '../hooks/useGoogleCalendar';
 import { InviteCard } from '../components/settings/InviteCard';
+import { MuseCard } from '../components/settings/MuseCard';
 import { NotificationsCard } from '../components/settings/NotificationsCard';
 import { SummaryCard } from '../components/settings/SummaryCard';
 import { useSummaryTimes } from '../hooks/useSummaryTimes';
@@ -101,6 +102,7 @@ export function SettingsPage(): ReactElement {
       <GoogleCard />
       {/* The parent's own link, until the household's calendar is connected. */}
       {!googleConnected && <CalendarCard />}
+      <MuseCard />
       <div id="setup-invite" className="scroll-mt-20">
         <InviteCard inviteCode={household.invite_code} />
       </div>

@@ -1,0 +1,144 @@
+// Muse: a read-only door for a parent's personal agent (0059, MUSE_CONNECTOR.md).
+//
+// POST /functions/v1/muse
+//   Authorization: Bearer <the parent's token from the settings>
+//   { "action": "overview", "params": { ... } }
+//
+// The token is the only key. This function checks the request's shape and size and hands
+// the token, untouched, to `muse_call` in the database, with the anon key. The database
+// finds the parent and the household from the token, checks it (revoked, expired, scope,
+// per-minute limit) and reads only what that parent sees in the app. No service role key
+// is used here. Publish with "Verify JWT" off: the caller has a Muse token, not a login.
+
+import { createClient } from 'npm:@supabase/supabase-js@2.50.0';
+
+/** The most a request body may hold, in bytes. */
+const maxBodyBytes = 8 * 1024;
+/** How long the database may take, in milliseconds. */
+const callTimeoutMs = 15000;
+
+const tokenPattern = /^mishkan_[0-9a-f]{64}$/;
+
+function reply(status: number, body: Record<string, unknown>, extra?: HeadersInit): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      ...extra,
+    },
+  });
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** The body, read up to the limit; null when it is longer. */
+async function readBody(request: Request): Promise<string | null> {
+  const declared = Number(request.headers.get('content-length') ?? '0');
+  if (declared > maxBodyBytes) {
+    return null;
+  }
+  if (request.body === null) {
+    return '';
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    size += value.byteLength;
+    if (size > maxBodyBytes) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const whole = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    whole.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return new TextDecoder().decode(whole);
+}
+
+/** The database's answer: a status and the body to send with it. */
+function asAnswer(value: unknown): { status: number; body: Record<string, unknown> } | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const { status, body } = value;
+  if (typeof status !== 'number' || !isRecord(body)) {
+    return null;
+  }
+  return { status, body };
+}
+
+Deno.serve(async (request: Request): Promise<Response> => {
+  if (request.method !== 'POST') {
+    return reply(405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+  }
+
+  const header = request.headers.get('authorization') ?? '';
+  const token = header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
+  if (!tokenPattern.test(token)) {
+    return reply(401, { error: 'invalid_token' }, { 'WWW-Authenticate': 'Bearer' });
+  }
+
+  const text = await readBody(request);
+  if (text === null) {
+    return reply(413, { error: 'request_too_large', max_bytes: maxBodyBytes });
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return reply(400, { error: 'invalid_json' });
+  }
+  if (!isRecord(parsed)) {
+    return reply(400, { error: 'invalid_request', message: 'the body must be a JSON object' });
+  }
+  const { action, params } = parsed;
+  const extra = Object.keys(parsed).filter((key) => key !== 'action' && key !== 'params');
+  if (typeof action !== 'string' || action.length === 0 || action.length > 40) {
+    return reply(400, { error: 'invalid_request', message: 'action must be a short string' });
+  }
+  if (extra.length > 0) {
+    return reply(400, { error: 'invalid_request', message: 'only action and params are read' });
+  }
+  if (params !== undefined && !isRecord(params)) {
+    return reply(400, { error: 'invalid_params', message: 'params must be an object' });
+  }
+
+  const db = createClient(
+    Deno.env.get('SUPABASE_URL') ?? '',
+    Deno.env.get('SUPABASE_ANON_KEY') ?? '',
+    { auth: { persistSession: false, autoRefreshToken: false } },
+  );
+  const { data, error } = await db
+    .rpc('muse_call', { p_token: token, p_action: action, p_params: params ?? {} })
+    .abortSignal(AbortSignal.timeout(callTimeoutMs));
+  if (error !== null) {
+    // The details stay in the log of the function, without the token or the request.
+    console.error('muse_call failed', error.code ?? '', error.message);
+    return reply(500, { error: 'server_error' });
+  }
+  const answer = asAnswer(data);
+  if (answer === null) {
+    console.error('muse_call answered in an unknown shape');
+    return reply(500, { error: 'server_error' });
+  }
+  const headers: Record<string, string> = {};
+  if (answer.status === 401) {
+    headers['WWW-Authenticate'] = 'Bearer';
+  }
+  if (answer.status === 429 && typeof answer.body.retry_after === 'number') {
+    headers['Retry-After'] = String(answer.body.retry_after);
+  }
+  return reply(answer.status, answer.body, headers);
+});

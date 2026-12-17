@@ -1034,6 +1034,28 @@ export type Database = {
         Args: Record<string, never>;
         Returns: string;
       };
+      /** Makes a read-only token for Muse (0059); the token is returned here only. */
+      create_muse_token: {
+        Args: { p_name: string; p_days: number };
+        Returns: { id: string; token: string; expires_at: string }[];
+      };
+      /** The signed-in parent's Muse tokens, without their hash. */
+      my_muse_tokens: {
+        Args: Record<string, never>;
+        Returns: {
+          id: string;
+          name: string;
+          scope: string;
+          created_at: string;
+          expires_at: string;
+          last_used_at: string | null;
+          revoked_at: string | null;
+        }[];
+      };
+      revoke_muse_token: {
+        Args: { p_id: string };
+        Returns: undefined;
+      };
       duplicate_item: {
         Args: { p_item_id: string };
         Returns: string;

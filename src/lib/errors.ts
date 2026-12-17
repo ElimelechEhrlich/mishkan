@@ -13,6 +13,8 @@ const serverMessages = [
   ['step after the goal date', labels.errors.stepAfterGoal],
   ['step repeats past the goal date', labels.errors.repeatsAfterGoal],
   ['an appointment needs a day and an hour', labels.errors.appointmentHour],
+  ['too many live tokens', labels.muse.tooMany],
+  ['name must be 1 to 60 characters', labels.muse.nameNeeded],
 ] as const;
 
 /** The message of a request given up on, below in plain words. */
