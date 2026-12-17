@@ -591,46 +591,77 @@ As in stages 1–3: 400 `invalid_params` / `rejected` / `unknown_action`, 401 `i
 `upload_expired`, 413 `file_too_large` (and `request_too_large` for a body over 64 KB), 429
 `rate_limited` with `Retry-After`.
 
-## Muse package (setup and automatic updates)
+## Muse package (setup and signed automatic updates)
 
-The public folder `muse-package/` holds what a family's Muse installs: the skill
-(`skill/SKILL.md`, `skill/skill.yaml`), the connector (`connector/CONNECTOR.md`,
-`connector/connector.yaml`, `connector/bin/mishkan.py`), `SETUP_MESSAGE.md`, `README.md` and
-`manifest.json`. It holds no key, secret or family data.
+The public folder `muse-package/` holds what a family's Muse installs. Its purpose, stated the
+same way in the app, the setup message, the README and the skill: Muse is the execution layer of
+Mishkan, not a reminder service. It knows the home, holds the whole picture, decides with the
+family what comes now, schedules against the real load, breaks down what is stuck, follows up to
+closure and takes the load off the parents' heads. Files: the skill (`skill/SKILL.md`,
+`skill/skill.yaml`), the connector (`connector/CONNECTOR.md`, `connector/connector.yaml`, the
+helper `connector/bin/mishkan.py`, the verifier `connector/bin/verify_package.py`),
+`SETUP_MESSAGE.md`, `README.md`, `signing-key.pem`, `manifest.json` and `manifest.sig`. No key,
+secret or family data.
 
 - **Manifest:** `https://raw.githubusercontent.com/ElimelechEhrlich/mishkan/main/muse-package/manifest.json`
   with `version`, `released_at`, `min_api_version`, `manifest_url`, every file with its path,
-  `kind` and SHA-256, and `changelog` in plain Hebrew. `kind` is `code` for the helper
-  (`connector/bin/mishkan.py`, code that runs on the family's side) and `doc` for the rest.
-- **Updates are pulled, never pushed.** Each Muse checks the manifest at most once a day, checks
-  every SHA-256, keeps a backup and replaces `doc` files on its own. A `code` file is replaced only
-  after the user approves it in the conversation (the hashes come from the same repository, so
-  they prove a file arrived whole, not who wrote it). Key, memory and preferences are never
-  touched.
+  `kind` (`code` for the two scripts, `doc` for the rest) and SHA-256, and `changelog` in plain
+  Hebrew.
+- **Signature (from 1.1.0):** `manifest.sig` is an Ed25519 signature over the exact bytes of
+  `manifest.json`, made with Mishkan's private key. That key lives only on the owner's computer,
+  encrypted with a passphrase, outside the repository and outside GitHub; `signing-key.pem` is
+  its public half. Because the manifest holds every file's SHA-256, the one signature covers
+  every file.
+- **Updates are pulled, never pushed, and need no one's approval.** Each Muse checks the manifest
+  at most once a day, downloads into a staging folder and runs its *installed* verifier against
+  the key it *pinned* at installation (the setup message and the skill carry the key's
+  fingerprint, the SHA-256 of `signing-key.pem`). Valid signature, matching hashes and the same
+  key: it installs text and code on its own and says so in one line. Anything else: it installs
+  nothing and stays on the previous version. An update cannot replace the pinned key. Key, memory
+  and preferences are never touched.
+- **From 1.0.0:** a Muse installed with 1.0.0 follows the 1.0.0 rules for this one update (texts
+  on their own, code after the user's yes); from 1.1.0 on it pins the key whose fingerprint is
+  written in the skill and installs only signed releases.
 - **`overview` notice:** the `muse` function adds to every `overview` answer
   `muse_package: { latest_version, manifest_url }`. `latest_version` is read from the manifest
-  (kept 10 minutes; `null` when GitHub cannot be read within 2 seconds). It is only a notice, so
-  that an older skill knows an update exists.
-- **Setup in the app:** Settings → "חיבור ל־Muse" opens with a plain guide (what Muse does, what
-  stays private, three steps), a button that copies the setup message (the text between the
-  `---` lines of `SETUP_MESSAGE.md`, read at build time, with no key in it), and "בדיקת חיבור",
-  which reads the tokens again and says whether Muse has used the newest live token
-  (`last_used_at`). A new token is offered as full access for 90 days.
+  (kept 10 minutes; `null` when GitHub cannot be read within 2 seconds). It is only a notice.
+- **Setup in the app:** Settings → "חיבור ל־Muse" opens with "כדי שהבית יתנהל, ולא ינהל אתכם"
+  (the purpose, three lines of what Muse carries, what stays private), a link to Muse on Google
+  Play, three steps, a button that copies the setup message (the text between the `---` lines of
+  `SETUP_MESSAGE.md`, read at build time, with no key in it), and "בדיקת חיבור", which says
+  whether Muse has used the newest live token (`last_used_at`). A new token is offered as full
+  access for 90 days.
+
+### The signing key
+
+- Made once, on the owner's computer: `node scripts/muse-package-sign.mjs --init`. It asks for a
+  passphrase (12+ characters), writes the encrypted private key to
+  `~/.mishkan/muse-package-signing-key.pem` (mode 600), writes `muse-package/signing-key.pem` and
+  puts the fingerprint into `SETUP_MESSAGE.md` and the skill. It refuses to run when either key
+  already exists.
+- Never commit the private key, never paste it or its passphrase anywhere, never put it in
+  GitHub Secrets (whoever controls the repository would then sign as Mishkan).
+- Losing it means no family can be updated again without each one re-pinning a new key by hand;
+  a leaked key means someone else can sign. Keep a backup (see `CURRENT_CONTEXT.md`).
 
 ### Publishing a new package version
 
 1. Change the files under `muse-package/`.
-2. `node scripts/muse-package-manifest.mjs --version <next> --note "מה השתפר, בעברית פשוטה"`:
-   raises the version, hashes every file and adds the changelog line.
-3. Push to `main`. CI runs `node scripts/muse-package-manifest.mjs --check` and fails when a hash
-   is stale. Within a day every Muse sees the new version; a change to the helper waits for each
-   user's yes.
+2. `node scripts/muse-package-manifest.mjs --version <next> --note "מה השתפר, בעברית פשוטה"`.
+3. On the computer that holds the key: `node scripts/muse-package-sign.mjs` (refreshes the hashes,
+   asks for the passphrase, checks that the key matches `signing-key.pem`, writes `manifest.sig`
+   and verifies it).
+4. Push to `main`. CI runs `muse-package-manifest.mjs --check` (hashes, and from 1.1.0 a valid
+   signature) and `muse-package-sign.mjs --self-test` (a throwaway key: a signed copy passes; a
+   manifest, a text or the helper changed after signing, another key, or a swapped key are all
+   refused, by Node and by the Python verifier). Within a day every Muse installs it.
 
 ## Tests
 
 - `src/lib/museTokens.test.ts`: token states, names, order, shape, day in the household zone.
 - `src/lib/museSetup.test.ts`: the setup message is the text between the dashes of
-  `muse-package/SETUP_MESSAGE.md`, names the repository and holds no key; the connection state
+  `muse-package/SETUP_MESSAGE.md`, names the repository, carries the signing key's fingerprint
+  and holds no key; the connection state
   (none, waiting, connected) follows the newest live token.
 - `scripts/dev/muse-full.sql` (stage 1): scopes; `client_request_id` required and replayed;
   duplicate and `force`; create into the other parent's personal domain → 404; unknown field →

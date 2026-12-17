@@ -38,6 +38,9 @@ describe('setupMessageBody', () => {
     expect(body).toContain('api_hosts');
     expect(body).not.toMatch(/mishkan_[0-9a-f]{64}/);
     expect(body).not.toMatch(/^---$/m);
+    // The signing key's fingerprint is filled in by scripts/muse-package-sign.mjs --init.
+    expect(body).not.toContain('FINGERPRINT-PENDING');
+    expect(body).toMatch(/[0-9a-f]{64}/);
     expect(body.startsWith('אני משתמש/ת')).toBe(true);
   });
 });

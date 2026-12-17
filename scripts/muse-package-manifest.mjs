@@ -5,18 +5,22 @@
 //   node scripts/muse-package-manifest.mjs                         hashes only, same version
 //   node scripts/muse-package-manifest.mjs --version 1.0.1 --note "מה השתפר"   a new release
 //   node scripts/muse-package-manifest.mjs --check                 CI: fail if a hash is stale
+//                                                                  or the signature is not valid
 //
-// Files that run on the user's side are marked "kind": "code"; the skill installs them only
-// after the user approves. Everything else is "doc" and updates on its own.
+// Files that run on the user's side are marked "kind": "code", the rest "doc". From 1.1.0 every
+// release is signed (scripts/muse-package-sign.mjs) and each Muse installs both kinds on its own
+// once the signature checks out. A changed manifest needs a new signature.
 
-import { createHash } from 'node:crypto';
+import { createHash, createPublicKey, verify } from 'node:crypto';
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(fileURLToPath(new URL('.', import.meta.url)), '..', 'muse-package');
 const manifestPath = join(root, 'manifest.json');
-const codeFiles = new Set(['connector/bin/mishkan.py']);
+const codeFiles = new Set(['connector/bin/mishkan.py', 'connector/bin/verify_package.py']);
+/** Not listed: the manifest itself and its signature (scripts/muse-package-sign.mjs). */
+const unlisted = new Set(['manifest.json', 'manifest.sig']);
 
 function walk(dir) {
   return readdirSync(dir).flatMap((name) => {
@@ -28,9 +32,7 @@ function walk(dir) {
 function listFiles() {
   return walk(root)
     .map((path) => relative(root, path).split(sep).join('/'))
-    .filter(
-      (path) => path !== 'manifest.json' && !path.split('/').some((part) => part.startsWith('.')),
-    )
+    .filter((path) => !unlisted.has(path) && !path.split('/').some((part) => part.startsWith('.')))
     .sort();
 }
 
@@ -38,6 +40,24 @@ function sha256(path) {
   return createHash('sha256')
     .update(readFileSync(join(root, path)))
     .digest('hex');
+}
+
+/** Why the manifest's signature does not hold, or null when it does. */
+function signatureProblem() {
+  let key;
+  let signature;
+  try {
+    key = createPublicKey(readFileSync(join(root, 'signing-key.pem')));
+    signature = Buffer.from(readFileSync(join(root, 'manifest.sig'), 'utf8').trim(), 'base64');
+  } catch {
+    return 'signing-key.pem or manifest.sig is missing';
+  }
+  if (key.asymmetricKeyType !== 'ed25519') {
+    return 'signing-key.pem is not an Ed25519 key';
+  }
+  return verify(null, readFileSync(manifestPath), key, signature)
+    ? null
+    : 'manifest.sig is not a valid signature of manifest.json';
 }
 
 function option(name) {
@@ -64,7 +84,21 @@ if (process.argv.includes('--check')) {
     console.error('Run: node scripts/muse-package-manifest.mjs --version <next> --note "..."');
     process.exit(1);
   }
-  console.log(`muse-package ${current.version}: ${files.length} files match the manifest`);
+  // From 1.1.0 a release must carry a valid signature by the key in signing-key.pem.
+  const [major, minor] = current.version.split('.').map(Number);
+  const signed = major > 1 || (major === 1 && minor >= 1);
+  if (signed) {
+    const why = signatureProblem();
+    if (why !== null) {
+      console.error(`muse-package ${current.version}: ${why}`);
+      console.error('Sign on the computer that holds the key: node scripts/muse-package-sign.mjs');
+      process.exit(1);
+    }
+  }
+  console.log(
+    `muse-package ${current.version}: ${files.length} files match the manifest` +
+      (signed ? ', signature valid' : ''),
+  );
   process.exit(0);
 }
 

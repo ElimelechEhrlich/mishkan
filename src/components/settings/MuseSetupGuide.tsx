@@ -17,7 +17,7 @@ type MuseSetupGuideProps = {
 const setupMessage = setupMessageBody(museSetupFile);
 const guide = labels.muse.guide;
 
-/** Connecting Muse in plain words: what it does, what stays private, three steps, a check. */
+/** Connecting Muse in plain words: what it is for, what stays private, three steps, a check. */
 export function MuseSetupGuide({
   tokens,
   now,
@@ -35,27 +35,26 @@ export function MuseSetupGuide({
 
   return (
     <div className="flex flex-col gap-3 rounded-2xl bg-surface p-4 shadow-card">
-      <div className="flex flex-col gap-1.5">
-        <p className="text-[13px] font-bold text-ink">{guide.title}</p>
-        <ul className="flex flex-col gap-1">
+      <div className="flex flex-col gap-2">
+        <p className="text-[15px] font-bold text-ink">{guide.title}</p>
+        <p className="text-xs leading-5 text-muted">{guide.why}</p>
+        <p className="text-xs leading-5 text-ink">{guide.role}</p>
+        <ul className="flex flex-col gap-1.5">
           {guide.can.map((line) => (
-            <li key={line} className="flex gap-2 text-xs leading-5 text-muted">
+            <li key={line} className="flex gap-2 text-xs leading-5 text-ink">
               <Icon name="check" className="mt-0.5 size-3.5 shrink-0 text-primary" />
               {line}
             </li>
           ))}
         </ul>
+        <p className="text-xs leading-5 text-muted">{guide.outcome}</p>
       </div>
-      <div className="flex flex-col gap-1.5">
+      <div className="flex flex-col gap-1">
         <p className="text-[13px] font-bold text-ink">{guide.privateTitle}</p>
-        <ul className="flex flex-col gap-1">
-          {guide.private.map((line) => (
-            <li key={line} className="flex gap-2 text-xs leading-5 text-muted">
-              <Icon name="lock" className="mt-0.5 size-3.5 shrink-0 text-faint" />
-              {line}
-            </li>
-          ))}
-        </ul>
+        <p className="flex gap-2 text-xs leading-5 text-muted">
+          <Icon name="lock" className="mt-0.5 size-3.5 shrink-0 text-faint" />
+          {guide.private}
+        </p>
       </div>
       <div className="flex flex-col gap-1.5">
         <p className="text-[13px] font-bold text-ink">{guide.stepsTitle}</p>
