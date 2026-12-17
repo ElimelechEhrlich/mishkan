@@ -61,7 +61,7 @@ Muse ──POST + Bearer token──▶ edge function `muse` ──anon key, rpc
 ## API
 
 ```
-POST https://<project-ref>.supabase.co/functions/v1/muse
+POST https://klvcksqvhchbuuvjphyu.supabase.co/functions/v1/muse
 Authorization: Bearer <token>
 Content-Type: application/json
 
@@ -222,15 +222,15 @@ then guesses by the name, on the phone).
 ### Examples
 
 ```bash
-curl -s -X POST "https://<project-ref>.supabase.co/functions/v1/muse" \
+curl -s -X POST "https://klvcksqvhchbuuvjphyu.supabase.co/functions/v1/muse" \
   -H "Authorization: Bearer $MUSE_TOKEN" -H "Content-Type: application/json" \
   -d '{"action":"overview"}'
 
-curl -s -X POST "https://<project-ref>.supabase.co/functions/v1/muse" \
+curl -s -X POST "https://klvcksqvhchbuuvjphyu.supabase.co/functions/v1/muse" \
   -H "Authorization: Bearer $MUSE_TOKEN" -H "Content-Type: application/json" \
   -d '{"action":"list_items","params":{"status":"open","date_from":"2026-12-17","date_to":"2026-12-24","limit":20}}'
 
-curl -s -X POST "https://<project-ref>.supabase.co/functions/v1/muse" \
+curl -s -X POST "https://klvcksqvhchbuuvjphyu.supabase.co/functions/v1/muse" \
   -H "Authorization: Bearer $MUSE_TOKEN" -H "Content-Type: application/json" \
   -d '{"action":"get_item","params":{"id":"<item id>"}}'
 ```
