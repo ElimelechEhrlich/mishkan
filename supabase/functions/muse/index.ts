@@ -10,6 +10,10 @@
 // finds the parent and the household from the token, checks it (revoked, expired, scope,
 // per-minute limits) and acts only on what that parent sees in the app. No service role key
 // is used here. Publish with "Verify JWT" off: the caller has a Muse token, not a login.
+//
+// An `overview` answer also says which Muse package version is current (`muse_package`), read
+// from the public manifest in the repository, so an older package knows to update itself. This
+// is only a notice: nothing is pushed to anyone from here.
 
 import { createClient } from 'npm:@supabase/supabase-js@2.50.0';
 
@@ -19,6 +23,38 @@ const maxBodyBytes = 64 * 1024;
 const callTimeoutMs = 15000;
 
 const tokenPattern = /^mishkan_[0-9a-f]{64}$/;
+
+/** The package's manifest, public in the repository (muse-package/, see MUSE_CONNECTOR.md). */
+const manifestUrl =
+  'https://raw.githubusercontent.com/ElimelechEhrlich/mishkan/main/muse-package/manifest.json';
+/** How long a version read from the manifest is reused, in milliseconds. */
+const manifestCacheMs = 10 * 60 * 1000;
+const manifestTimeoutMs = 2000;
+const versionPattern = /^\d+\.\d+\.\d+$/;
+
+let knownVersion: { version: string | null; at: number } = { version: null, at: 0 };
+
+/** The latest package version, or null when the manifest cannot be read right now. */
+async function latestPackageVersion(): Promise<string | null> {
+  if (Date.now() - knownVersion.at < manifestCacheMs) {
+    return knownVersion.version;
+  }
+  let version: string | null = null;
+  try {
+    const response = await fetch(manifestUrl, { signal: AbortSignal.timeout(manifestTimeoutMs) });
+    if (response.ok) {
+      const manifest: unknown = await response.json();
+      if (typeof manifest === 'object' && manifest !== null && 'version' in manifest) {
+        const value = manifest.version;
+        version = typeof value === 'string' && versionPattern.test(value) ? value : null;
+      }
+    }
+  } catch {
+    console.error('muse package manifest could not be read');
+  }
+  knownVersion = { version, at: Date.now() };
+  return version;
+}
 
 function reply(status: number, body: Record<string, unknown>, extra?: HeadersInit): Response {
   return new Response(JSON.stringify(body), {
@@ -152,6 +188,14 @@ Deno.serve(async (request: Request): Promise<Response> => {
   }
   if (answer.status === 429 && typeof answer.body.retry_after === 'number') {
     headers['Retry-After'] = String(answer.body.retry_after);
+  }
+  if (action === 'overview' && answer.status === 200) {
+    const latest = await latestPackageVersion();
+    return reply(
+      200,
+      { ...answer.body, muse_package: { latest_version: latest, manifest_url: manifestUrl } },
+      headers,
+    );
   }
   return reply(answer.status, answer.body, headers);
 });

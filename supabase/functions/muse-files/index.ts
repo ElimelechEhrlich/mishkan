@@ -38,12 +38,20 @@ const publicActions = new Set([
   'delete_entity_picture',
 ]);
 
-type Answer = { status: number; body: Record<string, unknown>; internal: Record<string, unknown> | null };
+type Answer = {
+  status: number;
+  body: Record<string, unknown>;
+  internal: Record<string, unknown> | null;
+};
 
 function reply(status: number, body: Record<string, unknown>, extra?: HeadersInit): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...extra },
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      ...extra,
+    },
   });
 }
 
@@ -84,12 +92,21 @@ async function readBody(request: Request): Promise<string | null> {
 }
 
 function server(): SupabaseClient {
-  return createClient(Deno.env.get('SUPABASE_URL') ?? '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '', {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  return createClient(
+    Deno.env.get('SUPABASE_URL') ?? '',
+    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
+    {
+      auth: { persistSession: false, autoRefreshToken: false },
+    },
+  );
 }
 
-async function call(db: SupabaseClient, token: string, action: string, params: Record<string, unknown>): Promise<Answer | null> {
+async function call(
+  db: SupabaseClient,
+  token: string,
+  action: string,
+  params: Record<string, unknown>,
+): Promise<Answer | null> {
   const { data, error } = await db
     .rpc('muse_files_call', { p_token: token, p_action: action, p_params: params })
     .abortSignal(AbortSignal.timeout(callTimeoutMs));
@@ -101,11 +118,19 @@ async function call(db: SupabaseClient, token: string, action: string, params: R
     console.error('muse_files_call answered in an unknown shape');
     return null;
   }
-  return { status: data.status, body: data.body, internal: isRecord(data.internal) ? data.internal : null };
+  return {
+    status: data.status,
+    body: data.body,
+    internal: isRecord(data.internal) ? data.internal : null,
+  };
 }
 
 function place(internal: Record<string, unknown> | null): { bucket: string; path: string } | null {
-  if (internal === null || typeof internal.bucket !== 'string' || typeof internal.path !== 'string') {
+  if (
+    internal === null ||
+    typeof internal.bucket !== 'string' ||
+    typeof internal.path !== 'string'
+  ) {
     return null;
   }
   return { bucket: internal.bucket, path: internal.path };
@@ -176,8 +201,15 @@ Deno.serve(async (request: Request): Promise<Response> => {
   if (!tokenPattern.test(token)) {
     return reply(401, { error: 'invalid_token' }, { 'WWW-Authenticate': 'Bearer' });
   }
-  if (Object.keys(parsed).some((key) => key !== 'action' && key !== 'params' && key !== 'client_request_id')) {
-    return reply(400, { error: 'invalid_request', message: 'only action, params and client_request_id are read' });
+  if (
+    Object.keys(parsed).some(
+      (key) => key !== 'action' && key !== 'params' && key !== 'client_request_id',
+    )
+  ) {
+    return reply(400, {
+      error: 'invalid_request',
+      message: 'only action, params and client_request_id are read',
+    });
   }
   if (typeof action !== 'string' || action.length === 0 || action.length > 40) {
     return reply(400, { error: 'invalid_request', message: 'action must be a short string' });
@@ -191,7 +223,10 @@ Deno.serve(async (request: Request): Promise<Response> => {
   if (!publicActions.has(action)) {
     return reply(400, { error: 'unknown_action', actions: [...publicActions] });
   }
-  const sent = { ...(params ?? {}), ...(requestId === undefined ? {} : { client_request_id: requestId }) };
+  const sent: Record<string, unknown> = {
+    ...(params ?? {}),
+    ...(requestId === undefined ? {} : { client_request_id: requestId }),
+  };
   const db = server();
 
   // A picture must be a JPEG, as the app makes it: looked at before the database completes it.
@@ -231,30 +266,47 @@ Deno.serve(async (request: Request): Promise<Response> => {
     const name = typeof data.file_name === 'string' ? data.file_name : undefined;
     const { data: signed, error } = await db.storage
       .from(where.bucket)
-      .createSignedUrl(where.path, downloadSeconds, name === undefined ? undefined : { download: name });
+      .createSignedUrl(
+        where.path,
+        downloadSeconds,
+        name === undefined ? undefined : { download: name },
+      );
     if (error !== null) {
       console.error('signed url failed');
       return reply(404, { error: 'not_found' });
     }
     return reply(200, {
       ...body,
-      data: { ...data, url: signed.signedUrl, expires_in_seconds: downloadSeconds, expires_at: inSeconds(downloadSeconds) },
+      data: {
+        ...data,
+        url: signed.signedUrl,
+        expires_in_seconds: downloadSeconds,
+        expires_at: inSeconds(downloadSeconds),
+      },
     });
   }
 
-  if ((action === 'create_attachment_upload' || action === 'create_picture_upload') && typeof data.upload_id === 'string') {
+  if (
+    (action === 'create_attachment_upload' || action === 'create_picture_upload') &&
+    typeof data.upload_id === 'string'
+  ) {
     const target = await call(db, token, 'upload_target', { upload_id: data.upload_id });
     const where = target?.status === 200 ? place(target.internal) : null;
     if (where === null) {
       // Already completed or discarded (a repeated request): nothing more to upload.
       return reply(200, body);
     }
-    const { data: signed, error } = await db.storage.from(where.bucket).createSignedUploadUrl(where.path);
+    const { data: signed, error } = await db.storage
+      .from(where.bucket)
+      .createSignedUploadUrl(where.path);
     if (error !== null) {
       console.error('signed upload url failed');
       return reply(500, { error: 'server_error' });
     }
-    const type = typeof target?.internal?.content_type === 'string' ? target.internal.content_type : 'application/octet-stream';
+    const type =
+      typeof target?.internal?.content_type === 'string'
+        ? target.internal.content_type
+        : 'application/octet-stream';
     return reply(200, {
       ...body,
       data: {

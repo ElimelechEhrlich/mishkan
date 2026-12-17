@@ -591,9 +591,47 @@ As in stages 1–3: 400 `invalid_params` / `rejected` / `unknown_action`, 401 `i
 `upload_expired`, 413 `file_too_large` (and `request_too_large` for a body over 64 KB), 429
 `rate_limited` with `Retry-After`.
 
+## Muse package (setup and automatic updates)
+
+The public folder `muse-package/` holds what a family's Muse installs: the skill
+(`skill/SKILL.md`, `skill/skill.yaml`), the connector (`connector/CONNECTOR.md`,
+`connector/connector.yaml`, `connector/bin/mishkan.py`), `SETUP_MESSAGE.md`, `README.md` and
+`manifest.json`. It holds no key, secret or family data.
+
+- **Manifest:** `https://raw.githubusercontent.com/ElimelechEhrlich/mishkan/main/muse-package/manifest.json`
+  with `version`, `released_at`, `min_api_version`, `manifest_url`, every file with its path,
+  `kind` and SHA-256, and `changelog` in plain Hebrew. `kind` is `code` for the helper
+  (`connector/bin/mishkan.py`, code that runs on the family's side) and `doc` for the rest.
+- **Updates are pulled, never pushed.** Each Muse checks the manifest at most once a day, checks
+  every SHA-256, keeps a backup and replaces `doc` files on its own. A `code` file is replaced only
+  after the user approves it in the conversation (the hashes come from the same repository, so
+  they prove a file arrived whole, not who wrote it). Key, memory and preferences are never
+  touched.
+- **`overview` notice:** the `muse` function adds to every `overview` answer
+  `muse_package: { latest_version, manifest_url }`. `latest_version` is read from the manifest
+  (kept 10 minutes; `null` when GitHub cannot be read within 2 seconds). It is only a notice, so
+  that an older skill knows an update exists.
+- **Setup in the app:** Settings → "חיבור ל־Muse" opens with a plain guide (what Muse does, what
+  stays private, three steps), a button that copies the setup message (the text between the
+  `---` lines of `SETUP_MESSAGE.md`, read at build time, with no key in it), and "בדיקת חיבור",
+  which reads the tokens again and says whether Muse has used the newest live token
+  (`last_used_at`). A new token is offered as full access for 90 days.
+
+### Publishing a new package version
+
+1. Change the files under `muse-package/`.
+2. `node scripts/muse-package-manifest.mjs --version <next> --note "מה השתפר, בעברית פשוטה"`:
+   raises the version, hashes every file and adds the changelog line.
+3. Push to `main`. CI runs `node scripts/muse-package-manifest.mjs --check` and fails when a hash
+   is stale. Within a day every Muse sees the new version; a change to the helper waits for each
+   user's yes.
+
 ## Tests
 
 - `src/lib/museTokens.test.ts`: token states, names, order, shape, day in the household zone.
+- `src/lib/museSetup.test.ts`: the setup message is the text between the dashes of
+  `muse-package/SETUP_MESSAGE.md`, names the repository and holds no key; the connection state
+  (none, waiting, connected) follows the newest live token.
 - `scripts/dev/muse-full.sql` (stage 1): scopes; `client_request_id` required and replayed;
   duplicate and `force`; create into the other parent's personal domain → 404; unknown field →
   400; a rule of the app → 400; appointment; update, stale `expected_updated_at` → 409, fresh →

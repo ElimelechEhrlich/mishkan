@@ -17,6 +17,7 @@ import { Icon } from '../ui/Icon';
 import { Segmented } from '../ui/Segmented';
 import { TextField } from '../ui/TextField';
 import { MuseNewToken } from './MuseNewToken';
+import { MuseSetupGuide } from './MuseSetupGuide';
 import { MuseTokenRow } from './MuseTokenRow';
 
 const dayOptions = museDayChoices.map((value) => ({
@@ -26,12 +27,15 @@ const dayOptions = museDayChoices.map((value) => ({
 
 const scopeOptions = museScopes.map((value) => ({ value, label: labels.muse.scope[value] }));
 
-/** The parent's tokens for Muse: making one (read only unless chosen), seeing it once, revoking. */
+/**
+ * Connecting Muse: a plain guide with the setup message and a check, then the parent's tokens:
+ * making one (full access for 90 days suggested, as the guide says), seeing it once, revoking.
+ */
 export function MuseCard(): ReactElement {
   const muse = useMuseTokens();
   const [name, setName] = useState<string>(labels.muse.defaultName);
   const [days, setDays] = useState<MuseDayChoice>('90');
-  const [scope, setScope] = useState<MuseScope>('read');
+  const [scope, setScope] = useState<MuseScope>('full');
   const now = new Date();
   const clean = cleanTokenName(name);
   const full = liveCount(muse.tokens, now) >= museLiveMax;
@@ -40,6 +44,12 @@ export function MuseCard(): ReactElement {
   return (
     <section id="muse" className="flex scroll-mt-20 flex-col gap-1.5">
       <h2 className="px-1 text-xs font-bold tracking-wide text-muted">{labels.muse.title}</h2>
+      <MuseSetupGuide
+        tokens={muse.tokens}
+        now={now}
+        checking={muse.checking}
+        onCheck={muse.check}
+      />
       <div className="flex flex-col gap-3 rounded-2xl bg-surface p-4 shadow-card">
         <p className="text-xs leading-5 text-muted">{labels.muse.intro}</p>
         <ErrorBanner message={muse.error} />

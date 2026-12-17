@@ -1,0 +1,6 @@
+id: "custom.mishkan"
+title: "Mishkan"
+description: "Read and, with a full key, act in the user's Mishkan household app: items, reminders, repeats, occurrences, Google Calendar switches, debts, shopping, entities, domains, history and undo."
+include_in_prompt: true
+require_auth: true
+aliases: ["משכן"]

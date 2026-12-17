@@ -1,0 +1,5 @@
+name: "mishkan_home"
+title: "Mishkan Home"
+description: "Answer questions about the user's Mishkan household tasks, plans and shopping list, brief them on today, overdue items and the week ahead, and act in Mishkan at their request: add, edit, complete, delete, reminders, repeats, occurrences, Google Calendar, history and undo."
+category: "Work and knowledge"
+include_in_prompt: true

@@ -15,6 +15,9 @@ export type UseMuseTokens = {
   readonly revoke: (id: string) => void;
   /** Forgets the token just made; it cannot be shown again. */
   readonly putAway: () => void;
+  /** Reads the tokens again, to see whether Muse has used one yet. */
+  readonly check: () => void;
+  readonly checking: boolean;
 };
 
 /** The signed-in parent's tokens for Muse, their personal agent. */
@@ -24,6 +27,7 @@ export function useMuseTokens(): UseMuseTokens {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<NewMuseToken | null>(null);
+  const [checking, setChecking] = useState(false);
 
   const reload = useCallback(async (): Promise<void> => {
     try {
@@ -81,5 +85,13 @@ export function useMuseTokens(): UseMuseTokens {
     setCreated(null);
   }, []);
 
-  return { tokens, loading, busy, error, created, create, revoke, putAway };
+  const check = useCallback((): void => {
+    setChecking(true);
+    setError(null);
+    void reload().finally(() => {
+      setChecking(false);
+    });
+  }, [reload]);
+
+  return { tokens, loading, busy, error, created, create, revoke, putAway, check, checking };
 }
