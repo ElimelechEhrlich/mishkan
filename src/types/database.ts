@@ -1036,7 +1036,7 @@ export type Database = {
       };
       /** Makes a read-only token for Muse (0059); the token is returned here only. */
       create_muse_token: {
-        Args: { p_name: string; p_days: number };
+        Args: { p_name: string; p_days: number; p_scope?: string };
         Returns: { id: string; token: string; expires_at: string }[];
       };
       /** The signed-in parent's Muse tokens, without their hash. */

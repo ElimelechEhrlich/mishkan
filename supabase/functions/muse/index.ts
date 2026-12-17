@@ -1,19 +1,20 @@
-// Muse: a read-only door for a parent's personal agent (0059, MUSE_CONNECTOR.md).
+// Muse: a door for a parent's personal agent (0059 read, 0060 full; MUSE_CONNECTOR.md).
 //
 // POST /functions/v1/muse
 //   Authorization: Bearer <the parent's token from the settings>
 //   { "action": "overview", "params": { ... } }
+//   A write (with a 'full' token) also sends "client_request_id", here or inside params.
 //
 // The token is the only key. This function checks the request's shape and size and hands
 // the token, untouched, to `muse_call` in the database, with the anon key. The database
 // finds the parent and the household from the token, checks it (revoked, expired, scope,
-// per-minute limit) and reads only what that parent sees in the app. No service role key
+// per-minute limits) and acts only on what that parent sees in the app. No service role key
 // is used here. Publish with "Verify JWT" off: the caller has a Muse token, not a login.
 
 import { createClient } from 'npm:@supabase/supabase-js@2.50.0';
 
-/** The most a request body may hold, in bytes. */
-const maxBodyBytes = 8 * 1024;
+/** The most a request body may hold, in bytes (a batch of 50 writes fits). */
+const maxBodyBytes = 64 * 1024;
 /** How long the database may take, in milliseconds. */
 const callTimeoutMs = 15000;
 
@@ -103,17 +104,29 @@ Deno.serve(async (request: Request): Promise<Response> => {
   if (!isRecord(parsed)) {
     return reply(400, { error: 'invalid_request', message: 'the body must be a JSON object' });
   }
-  const { action, params } = parsed;
-  const extra = Object.keys(parsed).filter((key) => key !== 'action' && key !== 'params');
+  const { action, params, client_request_id: requestId } = parsed;
+  const extra = Object.keys(parsed).filter(
+    (key) => key !== 'action' && key !== 'params' && key !== 'client_request_id',
+  );
   if (typeof action !== 'string' || action.length === 0 || action.length > 40) {
     return reply(400, { error: 'invalid_request', message: 'action must be a short string' });
   }
   if (extra.length > 0) {
-    return reply(400, { error: 'invalid_request', message: 'only action and params are read' });
+    return reply(400, {
+      error: 'invalid_request',
+      message: 'only action, params and client_request_id are read',
+    });
   }
   if (params !== undefined && !isRecord(params)) {
     return reply(400, { error: 'invalid_params', message: 'params must be an object' });
   }
+  if (requestId !== undefined && typeof requestId !== 'string') {
+    return reply(400, { error: 'invalid_request', message: 'client_request_id must be a string' });
+  }
+  const sent = {
+    ...(params ?? {}),
+    ...(requestId === undefined ? {} : { client_request_id: requestId }),
+  };
 
   const db = createClient(
     Deno.env.get('SUPABASE_URL') ?? '',
@@ -121,7 +134,7 @@ Deno.serve(async (request: Request): Promise<Response> => {
     { auth: { persistSession: false, autoRefreshToken: false } },
   );
   const { data, error } = await db
-    .rpc('muse_call', { p_token: token, p_action: action, p_params: params ?? {} })
+    .rpc('muse_call', { p_token: token, p_action: action, p_params: sent })
     .abortSignal(AbortSignal.timeout(callTimeoutMs));
   if (error !== null) {
     // The details stay in the log of the function, without the token or the request.

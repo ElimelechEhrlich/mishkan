@@ -11,6 +11,14 @@ export type MuseToken = {
 
 export type MuseTokenState = 'live' | 'expired' | 'revoked';
 
+/** What a token may do: read only, or everything the parent can do in the app. */
+export const museScopes = ['read', 'full'] as const;
+export type MuseScope = (typeof museScopes)[number];
+
+export function isFullScope(token: MuseToken): boolean {
+  return token.scope === 'full';
+}
+
 /** How long a new token lives, in days, as offered; the database allows 1 to 365. */
 export const museDayChoices = ['30', '90', '365'] as const;
 export type MuseDayChoice = (typeof museDayChoices)[number];

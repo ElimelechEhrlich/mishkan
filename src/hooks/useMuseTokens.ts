@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { toMessage, withTimeout } from '../lib/errors';
-import type { MuseToken } from '../lib/museTokens';
+import type { MuseScope, MuseToken } from '../lib/museTokens';
 import { createMuseToken, listMuseTokens, revokeMuseToken } from '../services/museService';
 import type { NewMuseToken } from '../services/museService';
 
@@ -11,7 +11,7 @@ export type UseMuseTokens = {
   readonly error: string | null;
   /** The token just made, shown once until it is put away. */
   readonly created: NewMuseToken | null;
-  readonly create: (name: string, days: number) => void;
+  readonly create: (name: string, days: number, scope: MuseScope) => void;
   readonly revoke: (id: string) => void;
   /** Forgets the token just made; it cannot be shown again. */
   readonly putAway: () => void;
@@ -40,10 +40,10 @@ export function useMuseTokens(): UseMuseTokens {
   }, [reload]);
 
   const create = useCallback(
-    (name: string, days: number): void => {
+    (name: string, days: number, scope: MuseScope): void => {
       setBusy(true);
       setError(null);
-      withTimeout(createMuseToken(name, days))
+      withTimeout(createMuseToken(name, days, scope))
         .then(async (made) => {
           setCreated(made);
           await reload();

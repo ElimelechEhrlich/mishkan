@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import { labels } from '../../constants/labels';
-import { tokenDay, tokenState } from '../../lib/museTokens';
+import { isFullScope, tokenDay, tokenState } from '../../lib/museTokens';
 import type { MuseToken } from '../../lib/museTokens';
 import { ConfirmChip } from '../ui/ConfirmChip';
 
@@ -28,7 +28,16 @@ export function MuseTokenRow({ token, now, onRevoke }: MuseTokenRowProps): React
       <div
         className={`flex min-w-0 flex-1 flex-col gap-0.5 ${state === 'live' ? '' : 'opacity-60'}`}
       >
-        <span className="truncate text-[15px] font-medium">{token.name}</span>
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-[15px] font-medium">{token.name}</span>
+          <span
+            className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold ${
+              isFullScope(token) ? 'bg-alert-soft text-alert' : 'bg-primary-soft text-primary'
+            }`}
+          >
+            {isFullScope(token) ? labels.muse.scope.full : labels.muse.scope.read}
+          </span>
+        </span>
         <span className={`text-xs ${state === 'live' ? 'text-muted' : 'text-alert'}`}>{when}</span>
         <span className="text-xs text-faint">
           {labels.muse.created(tokenDay(token.createdAt))} · {used}

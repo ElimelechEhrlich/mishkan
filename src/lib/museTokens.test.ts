@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   cleanTokenName,
+  isFullScope,
   liveCount,
   museTokenPattern,
   sortTokens,
@@ -79,5 +80,12 @@ describe('tokenDay', () => {
   it('shows the day in the household time zone', () => {
     // 23:30 in UTC is already the next day in Israel.
     expect(tokenDay('2026-12-17T23:30:00Z')).toContain('18');
+  });
+});
+
+describe('isFullScope', () => {
+  it('is true only for a full token', () => {
+    expect(isFullScope(token('a'))).toBe(false);
+    expect(isFullScope(token('a', { scope: 'full' }))).toBe(true);
   });
 });

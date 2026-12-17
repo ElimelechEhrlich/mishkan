@@ -1,5 +1,5 @@
 import { supabase } from '../lib/supabase';
-import type { MuseToken } from '../lib/museTokens';
+import type { MuseScope, MuseToken } from '../lib/museTokens';
 
 /** A token just made: its value is here once, and is never read again. */
 export type NewMuseToken = {
@@ -25,10 +25,15 @@ export async function listMuseTokens(): Promise<MuseToken[]> {
   }));
 }
 
-export async function createMuseToken(name: string, days: number): Promise<NewMuseToken> {
+export async function createMuseToken(
+  name: string,
+  days: number,
+  scope: MuseScope,
+): Promise<NewMuseToken> {
   const { data, error } = await supabase.rpc('create_muse_token', {
     p_name: name,
     p_days: days,
+    p_scope: scope,
   });
   if (error !== null) {
     throw new Error(error.message);

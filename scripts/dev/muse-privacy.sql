@@ -198,6 +198,7 @@ select 'no token', public.muse_call(null, 'overview', '{}') -> 'status';
 select 'wrong token', public.muse_call('mishkan_' || repeat('0', 64), 'overview', '{}') -> 'status';
 select 'garbage token', public.muse_call('Bearer x', 'overview', '{}') -> 'status';
 reset role;
+alter table public.muse_tokens drop constraint if exists muse_tokens_scope_known;
 update public.muse_tokens set scope = 'admin' where id = (select id from tok where who = 'A2');
 set role anon;
 select 'wrong scope', pg_temp.call('A2','overview') -> 'status', pg_temp.call('A2','overview') #>> '{body,error}';

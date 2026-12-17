@@ -7,9 +7,10 @@ import {
   liveCount,
   museDayChoices,
   museLiveMax,
+  museScopes,
   sortTokens,
 } from '../../lib/museTokens';
-import type { MuseDayChoice } from '../../lib/museTokens';
+import type { MuseDayChoice, MuseScope } from '../../lib/museTokens';
 import { Button } from '../ui/Button';
 import { ErrorBanner } from '../ui/ErrorBanner';
 import { Icon } from '../ui/Icon';
@@ -23,11 +24,14 @@ const dayOptions = museDayChoices.map((value) => ({
   label: labels.muse.daysChoice(Number(value)),
 }));
 
-/** The parent's read-only tokens for Muse: making one, seeing it once, and revoking. */
+const scopeOptions = museScopes.map((value) => ({ value, label: labels.muse.scope[value] }));
+
+/** The parent's tokens for Muse: making one (read only unless chosen), seeing it once, revoking. */
 export function MuseCard(): ReactElement {
   const muse = useMuseTokens();
   const [name, setName] = useState<string>(labels.muse.defaultName);
   const [days, setDays] = useState<MuseDayChoice>('90');
+  const [scope, setScope] = useState<MuseScope>('read');
   const now = new Date();
   const clean = cleanTokenName(name);
   const full = liveCount(muse.tokens, now) >= museLiveMax;
@@ -48,12 +52,23 @@ export function MuseCard(): ReactElement {
               <span className="px-0.5 text-[13px] font-medium text-muted">{labels.muse.days}</span>
               <Segmented options={dayOptions} value={days} onChange={setDays} />
             </div>
+            <div className="flex flex-col gap-1">
+              <span className="px-0.5 text-[13px] font-medium text-muted">
+                {labels.muse.scopeLabel}
+              </span>
+              <Segmented options={scopeOptions} value={scope} onChange={setScope} />
+            </div>
+            {scope === 'full' && (
+              <p className="rounded-xl bg-alert-soft p-3 text-xs leading-5 text-alert" role="alert">
+                {labels.muse.fullWarning}
+              </p>
+            )}
             {full && <p className="text-xs text-alert">{labels.muse.tooMany}</p>}
             <Button
               disabled={muse.busy || clean === null || full}
               onClick={() => {
                 if (clean !== null) {
-                  muse.create(clean, Number(days));
+                  muse.create(clean, Number(days), scope);
                 }
               }}
             >
