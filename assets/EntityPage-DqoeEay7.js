@@ -1,0 +1,1 @@
+import{a2 as u,i as d,k as l}from"./index-C0lQNaS2.js";import{u as m}from"./useOpenOnMain-DzdD7oWm.js";const s="personal";function f(){const{entityId:e}=u(),{member:t}=d(),{entities:i,loading:a}=l(),n=i.find(o=>o.kind==="personal"&&o.member_id===t.id),r=e===s?(n==null?void 0:n.id)??null:e??null;return m(r,e!==s||n!==void 0||!a),null}export{f as EntityPage};

@@ -1,0 +1,1 @@
+import{i as n,c as r,r as u}from"./index-C0lQNaS2.js";function c(e,t=!0){const{setScope:o,setHomeView:s}=n(),a=r();u.useEffect(()=>{t&&(o(e),s("domain"),a("/",{replace:!0}))},[e,t,o,s,a])}export{c as u};

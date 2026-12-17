@@ -1,0 +1,1 @@
+import{r as i,j as t,B as m,I as u}from"./index-C0lQNaS2.js";function f({label:a,confirmLabel:r,onConfirm:n,icon:o="trash"}){const[s,e]=i.useState(!1);return t.jsxs(m,{variant:s?"danger":"quiet",onClick:()=>{s?(e(!1),n()):e(!0)},children:[t.jsx(u,{name:o,className:"size-4.5"}),s?r:a]})}export{f as C};

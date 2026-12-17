@@ -1,0 +1,1 @@
+import{bW as o,bX as t,r as s,bY as e}from"./index-C0lQNaS2.js";function h(){const{pathname:n}=t(),a=o(n);return s.useCallback(p=>e(p,a),[a])}function u(){return o(t().pathname)}export{u as a,h as u};
